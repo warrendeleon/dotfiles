@@ -45,6 +45,7 @@ def git_email():
 OWNER = "newsuk"
 REPOS = ("ncu-ad-manager", "ncu-commercial-assets", "nuk-cdn")
 ME = "warrendeleon"
+TEAM = "commercial-tech"  # his team; GitHub clears its review request once one member reviews
 MY_EMAILS = git_email()
 CAP = 3
 STALE_DAYS = 30
@@ -117,7 +118,7 @@ def gh_search(flag):
 def gh_open_prs(repo):
     r = subprocess.run(
         ["gh", "pr", "list", "--repo", f"{OWNER}/{repo}", "--state", "open", "--limit", "300",
-         "--json", "number,title,headRefName"],
+         "--json", "number,title,headRefName,reviewDecision,isDraft,author,updatedAt"],
         capture_output=True, text=True, timeout=180)
     if r.returncode != 0:
         raise GhError(f"gh pr list {repo}: {r.stderr.strip()[:300]}")
@@ -240,6 +241,14 @@ def committed_by_me(commits):
     return False
 
 
+def team_was_asked(pull, timeline):
+    """Whether his team's review was requested, now or earlier (GitHub drops the request after one review)."""
+    if TEAM in [t.get("slug") for t in pull.get("requested_teams") or []]:
+        return True
+    return any(e.get("event") == "review_requested" and (e.get("requested_team") or {}).get("slug") == TEAM
+               for e in timeline)
+
+
 def last_decisive(reviews):
     mine = [r for r in reviews if (r.get("user") or {}).get("login") == ME and r.get("state") in DECISIVE]
     return mine[-1] if mine else None
@@ -349,11 +358,13 @@ def classify(pr, ctx):
     extra = {"threads": threads, "requested": requested, "last_review": None}
     mode, reason = None, ""
     if last is None:
+        asked = requested or ctx["on_ticket"] or ctx.get("team_asked")
         stale = now() - parse_time(pull["updated_at"]) > dt.timedelta(days=STALE_DAYS)
-        if (requested or ctx["on_ticket"]) and stale:
+        if asked and stale:
             return "skip", f"no activity for {STALE_DAYS} days", extra
-        if requested or ctx["on_ticket"]:
-            mode, reason = "new", "review requested" if requested else "ticket in PR review"
+        if asked:
+            mode, reason = "new", ("review requested" if requested else "ticket in PR review" if ctx["on_ticket"]
+                                   else "team review requested, still needs an approval")
     else:
         extra["last_review"] = {"id": last["id"], "state": last["state"], "commit_id": last.get("commit_id"),
                                 "submitted_at": last.get("submitted_at"), "url": last.get("html_url")}
@@ -386,7 +397,7 @@ def classify(pr, ctx):
 
 # ---------- discover ----------
 
-def fetch_pr(repo, n, held_head=None):
+def fetch_pr(repo, n, held_head=None, team_check=False):
     base = f"repos/{OWNER}/{repo}"
     pull = gh_api(f"{base}/pulls/{n}")
     with ThreadPoolExecutor(4) as ex:
@@ -395,9 +406,11 @@ def fetch_pr(repo, n, held_head=None):
             f"{base}/pulls/{n}/comments?per_page=100", f"{base}/issues/{n}/comments?per_page=100"])
     last = last_decisive(reviews)
     held = held_head == pull["head"]["sha"]  # a hold at this head comes back if his review is asked for again
-    timeline = gh_api(f"{base}/issues/{n}/timeline?per_page=100", paginate=True) if held or (last and last["state"] == "DISMISSED") else []
+    need = held or team_check or (last and last["state"] == "DISMISSED")
+    timeline = gh_api(f"{base}/issues/{n}/timeline?per_page=100", paginate=True) if need else []
     return {"pull": pull, "commits": commits, "reviews": reviews, "review_comments": rc,
-            "issue_comments": ic, "timeline": timeline}
+            "issue_comments": ic, "timeline": timeline,
+            "team_asked": team_check and team_was_asked(pull, timeline)}
 
 
 def held_drafts(runs, repo, n, head):
@@ -445,7 +458,7 @@ def cmd_discover(a):
     except Exception as e:  # Jira down: carry on with what GitHub says
         tickets = {}
         errors.append(f"Jira search failed: {e}")
-    cands = set()
+    cands, needs_approval = set(), set()
     for flag in (f"--review-requested={ME}", f"--reviewed-by={ME}"):
         try:
             for p in gh_search(flag):
@@ -459,6 +472,13 @@ def cmd_discover(a):
                 keys = set(KEY_RE.findall(p.get("title") or "")) | set(KEY_RE.findall(p.get("headRefName") or ""))
                 if keys & set(tickets):
                     cands.add((repo, p["number"]))
+                # A PR his team was asked to review drops out of --review-requested once one member
+                # reviews, while it can still need a second approval; check those against the timeline.
+                fresh = now() - parse_time(p.get("updatedAt") or "1970-01-01T00:00:00Z") <= dt.timedelta(days=STALE_DAYS)
+                if (p.get("reviewDecision") == "REVIEW_REQUIRED" and not p.get("isDraft") and fresh
+                        and (p.get("author") or {}).get("login") != ME):
+                    cands.add((repo, p["number"]))
+                    needs_approval.add((repo, p["number"]))
         except GhError as e:
             errors.append(str(e))
 
@@ -466,7 +486,7 @@ def cmd_discover(a):
         repo, n = c
         st = state["prs"].get(f"{repo}#{n}") or {}
         try:
-            return c, fetch_pr(repo, n, st.get("head") if st.get("outcome") == "held" else None), None
+            return c, fetch_pr(repo, n, st.get("head") if st.get("outcome") == "held" else None, c in needs_approval), None
         except Exception as e:
             return c, None, str(e)
 

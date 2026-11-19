@@ -79,6 +79,24 @@ class Classify(unittest.TestCase):
     def test_nothing_when_not_asked(self):
         self.assertIsNone(self.mode())
 
+    def test_new_when_team_asked_and_approval_still_needed(self):
+        mode, reason, _ = ps.classify(1, ctx(team_asked=True))
+        self.assertEqual((mode, reason), ("new", "team review requested, still needs an approval"))
+
+    def test_stale_team_request_is_skipped(self):
+        self.assertEqual(self.mode(team_asked=True, pull={"updated_at": LONG_AGO}), "skip")
+
+    def test_team_was_asked_from_the_timeline_after_github_cleared_it(self):
+        timeline = [{"event": "review_requested", "requested_team": {"slug": ps.TEAM}}]
+        self.assertTrue(ps.team_was_asked({"requested_teams": []}, timeline))
+
+    def test_team_was_asked_while_the_request_is_open(self):
+        self.assertTrue(ps.team_was_asked({"requested_teams": [{"slug": ps.TEAM}]}, []))
+
+    def test_another_team_is_not_his(self):
+        timeline = [{"event": "review_requested", "requested_team": {"slug": "times-web"}}]
+        self.assertFalse(ps.team_was_asked({"requested_teams": [{"slug": "times-web"}]}, timeline))
+
     def test_stale_request_is_skipped(self):
         self.assertEqual(self.mode(pull={"requested_reviewers": [user(ME)], "updated_at": LONG_AGO}), "skip")
 
