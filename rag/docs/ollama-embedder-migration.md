@@ -52,7 +52,7 @@ Backups taken first (2026-06-07, on the NAS at `home/rag-backups/`): the M5 Max'
 ## Model cleanup
 
 - Remove test residue: `nomic-embed-text`, and `qwen3-embedding:0.6b` (too weak). Keep `qwen3-embedding:8b`; keep `qwen3-embedding:4b` only as a documented fallback or remove it.
-- **Do not touch `qwen2.5-coder:7b` / `qwen2.5:0.5b`** without asking, they predate this work and something else pulled them.
+- `qwen2.5-coder:7b` and `qwen2.5:0.5b` were removed on 2026-11-25. They predated this work. graphify defaulted to `qwen2.5-coder:7b`, and once graphify was dropped a search of the dotfiles and the wiki found no other use of either model.
 
 ## Risks and rollback
 

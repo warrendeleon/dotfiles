@@ -65,7 +65,6 @@ The wiki (`~/.wiki`) is long-term memory; memory files hold behaviour and pointe
 | `/critique` | On its own only when Warren names it. |
 | `/tighten` | Shorten any text without losing content (Jira comment, email, PR text, wiki page). edit-doc runs it as its tighten stage. |
 | `/plain-words` | Word and sentence pass for any text, long or short. |
-| `/graphify` | Any input to a knowledge graph; invoke the Skill tool first when Warren types it. |
 
 **Short or routine text never runs a document workflow.** A comment, PR description, README, email, Slack message, evidence note, or anything under about 1,000 words gets `writing-lint.py` and one inline pass with `/plain-words` and `/tighten`. The workflows cost five to fourteen agents a run, so weigh length, audience and cost before launching one. A hook that asks for one is not a go.
 
