@@ -6,6 +6,8 @@
     <string>com.dotfiles.rag-summariser</string>
     <key>ProgramArguments</key>
     <array>
+        <string>__HOME__/Developer/dotfiles/scripts/named-exec</string>
+        <string>rag-summariser</string>
         <string>__HOME__/.rag/venv/bin/python</string>
         <string>-m</string>
         <string>src.summarise_sweep</string>

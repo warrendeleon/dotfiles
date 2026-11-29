@@ -2069,7 +2069,7 @@ elif [[ -d "$RAG_DIR" ]]; then
     cat > "$RAG_HOME/start-server.sh" <<WRAPEOF
 #!/bin/bash
 cd "$RAG_DIR"
-exec "$RAG_HOME/venv/bin/python" -m src.server "\$@"
+exec "$DOTFILES_DIR/scripts/named-exec" rag-mcp "$RAG_HOME/venv/bin/python" -m src.server "\$@"
 WRAPEOF
     chmod +x "$RAG_HOME/start-server.sh"
     success "Created server wrapper at $RAG_HOME/start-server.sh"

@@ -6,6 +6,8 @@
     <string>com.dotfiles.rag-indexer</string>
     <key>ProgramArguments</key>
     <array>
+        <string>__HOME__/Developer/dotfiles/scripts/named-exec</string>
+        <string>rag-indexer</string>
         <string>__HOME__/.rag/venv/bin/python</string>
         <string>-m</string>
         <string>src.indexer</string>

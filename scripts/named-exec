@@ -1,0 +1,42 @@
+#!/bin/bash
+# Run an interpreter under its own process name, so Activity Monitor and
+# iStat Menus show "rag-watcher" instead of "Python", "node" or "bash".
+#
+#   named-exec NAME INTERPRETER [ARGS...]
+#
+# macOS names a process after the binary it runs (a symlink does not count,
+# and Homebrew's Python hands off to Python.app). So this keeps a renamed copy
+# of the interpreter and refreshes it whenever the original changes, which
+# keeps it working after a Homebrew or uv upgrade. A Python venv's copy sits
+# in the venv's bin/, where Python still finds the venv; anything else goes in
+# ~/.local/libexec/named/.
+set -euo pipefail
+
+name=$1
+interpreter=$(command -v "$2") || { echo "named-exec: $2 not found" >&2; exit 127; }
+shift 2
+
+src=$(realpath "$interpreter")
+case "$src" in
+  */Python.framework/Versions/*/bin/python*)
+    src="${src%/bin/*}/Resources/Python.app/Contents/MacOS/Python" ;;
+  /bin/* | /usr/bin/* | /System/*)
+    # macOS kills a renamed copy of its own binaries, so run these unnamed
+    exec "$interpreter" "$@" ;;
+esac
+
+bin_dir=$(dirname "$interpreter")
+if [[ -f "$bin_dir/../pyvenv.cfg" ]]; then
+  dst="$bin_dir/$name"
+else
+  dst="$HOME/.local/libexec/named/$name"
+  mkdir -p "$(dirname "$dst")"
+fi
+
+if ! cmp -s "$src" "$dst"; then
+  tmp="$dst.tmp.$$"
+  cp "$src" "$tmp"
+  mv -f "$tmp" "$dst"
+fi
+
+exec "$dst" "$@"
