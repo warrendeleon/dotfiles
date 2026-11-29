@@ -7,6 +7,9 @@ dependencies = [
     "chromadb>=0.5.0,<1.0",
     "mcp[cli]>=1.0.0,<2.0",
     "pyyaml>=6.0",
+    # chromadb 0.6 calls posthog.capture() with the pre-6 signature even when
+    # telemetry is off, so posthog 6+ logs an error on every collection call
+    "posthog>=2.4.0,<6",
 ]
 
 [project.optional-dependencies]
