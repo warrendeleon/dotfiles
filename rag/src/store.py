@@ -145,6 +145,19 @@ class SentenceTransformersEmbeddingFunction(EmbeddingFunction[Documents]):
         self.device = device
         self._model = None
 
+    # ChromaDB 1.x embedding-function interface: a name and a config it can
+    # store with the collection and rebuild the function from.
+    @staticmethod
+    def name() -> str:
+        return "rag-sentence-transformers"
+
+    def get_config(self) -> dict:
+        return {"model": self.model_name, "device": self.device}
+
+    @staticmethod
+    def build_from_config(config: dict) -> "SentenceTransformersEmbeddingFunction":
+        return SentenceTransformersEmbeddingFunction(model=config.get("model"), device=config.get("device"))
+
     def _ensure_loaded(self) -> None:
         if self._model is None:
             from sentence_transformers import SentenceTransformer
@@ -207,6 +220,17 @@ class OllamaEmbeddingFunction(EmbeddingFunction[Documents]):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.keep_alive = keep_alive
+
+    @staticmethod
+    def name() -> str:
+        return "rag-ollama"
+
+    def get_config(self) -> dict:
+        return {"model": self.model, "base_url": self.base_url, "keep_alive": self.keep_alive}
+
+    @staticmethod
+    def build_from_config(config: dict) -> "OllamaEmbeddingFunction":
+        return OllamaEmbeddingFunction(**config)
 
     def _embed_chunk(self, text: str) -> list[float] | None:
         """Embed one chunk via a single Ollama request, with retry on crashes.

@@ -10,7 +10,10 @@ if str(RAG_ROOT) not in sys.path:
     sys.path.insert(0, str(RAG_ROOT))
 
 
-class FakeEmbed:
+from chromadb.api.types import EmbeddingFunction
+
+
+class FakeEmbed(EmbeddingFunction):
     """Deterministic, model-free embedding so Store tests need no GPU/model.
 
     Vector quality is irrelevant for the retrieval-plumbing tests (fetch by id,
@@ -26,8 +29,19 @@ class FakeEmbed:
             out.append(vec)
         return out
 
-    def name(self) -> str:  # chromadb persistence hook on some versions
+    def __init__(self):
+        pass
+
+    @staticmethod
+    def name() -> str:
         return "fake-embed"
+
+    def get_config(self) -> dict:
+        return {}
+
+    @staticmethod
+    def build_from_config(config: dict) -> "FakeEmbed":
+        return FakeEmbed()
 
 
 @pytest.fixture
