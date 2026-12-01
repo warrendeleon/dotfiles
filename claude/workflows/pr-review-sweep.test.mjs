@@ -152,6 +152,14 @@ test('scope beyond the ticket is reviewed as code, never held for Warren', async
   assert.doesNotMatch(calls[3].prompt, /product, scope or priority call/)
 })
 
+test('a PR for several tickets is reviewed against every one, and their must-finish-together links', async () => {
+  const { calls } = await runWith([lane({ keys: ['SCB-1', 'SCB-2'] })], { coverage, draft: draft(), tighten: tight, decide: decision() })
+  assert.match(calls[1].prompt, /TICKETS: SCB-1, SCB-2/)
+  assert.match(calls[1].prompt, /rest\/api\/3\/issue\/SCB-1"/)
+  assert.match(calls[1].prompt, /rest\/api\/3\/issue\/SCB-2"/)
+  assert.match(calls[1].prompt, /"has to be finished together with"/)
+})
+
 test('no lanes, no agents', async () => {
   const { result, calls } = await runWith([], {})
   assert.deepEqual(result, [])

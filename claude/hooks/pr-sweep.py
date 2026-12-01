@@ -54,6 +54,7 @@ LOCK_STALE = dt.timedelta(hours=3)
 HOME = os.path.expanduser(os.environ.get("PR_SWEEP_HOME", "~/.claude/pr-review-sweep"))
 CLONES = os.path.expanduser("~/Developer/news.co.uk")
 KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b")
+JIRA_LINE_RE = re.compile(r"^[ \t]*JIRA:.*$", re.M | re.I)
 DECISIVE = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
 MARK_RE = re.compile(r"^<!-- pr-sweep:(body|comment (\d+)[^>]*|reply (\d+)) -->$", re.M)
 LIGHTS = ("🟢 **Good:**", "🟡 **Suggestion:**", "🔴 **Change requested:**")
@@ -424,12 +425,21 @@ def held_drafts(runs, repo, n, head):
     return None
 
 
+def jira_keys(pull):
+    """Every ticket the PR delivers: keys in its title, its branch and the template's "JIRA:" line.
+    Keys elsewhere in the body are related tickets, not this PR's."""
+    texts = [pull.get("title") or "", (pull.get("head") or {}).get("ref") or ""]
+    texts += JIRA_LINE_RE.findall(pull.get("body") or "")
+    keys = []
+    for k in (k for text in texts for k in KEY_RE.findall(text)):
+        if k not in keys:
+            keys.append(k)
+    return keys
+
+
 def jira_key(pull):
-    for text in (pull.get("title") or "", (pull.get("head") or {}).get("ref") or ""):
-        m = KEY_RE.search(text)
-        if m:
-            return m.group(1)
-    return None
+    keys = jira_keys(pull)
+    return keys[0] if keys else None
 
 
 def order_lanes(lanes):
@@ -492,7 +502,7 @@ def cmd_discover(a):
 
     with ThreadPoolExecutor(6) as ex:
         fetched = list(ex.map(one, sorted(cands)))
-    keys = {jira_key(d["pull"]) for _, d, _ in fetched if d} - {None}
+    keys = {k for _, d, _ in fetched if d for k in jira_keys(d["pull"])}
     types = {k: v for k, v in tickets.items()}
     missing = sorted(keys - set(types))
     if missing:
@@ -507,8 +517,9 @@ def cmd_discover(a):
             errors.append(f"{repo}#{n}: {err}")
             continue
         pull = d["pull"]
-        key = jira_key(pull)
-        ctx = dict(d, repo=repo, state=state, on_ticket=key in tickets,
+        pr_keys = jira_keys(pull)
+        key = pr_keys[0] if pr_keys else None
+        ctx = dict(d, repo=repo, state=state, on_ticket=any(k in tickets for k in pr_keys),
                    patch_changed=lambda old, new, r=repo, p=pull, k=n: own_patch_changed(r, p["base"]["ref"], k, old, new))
         try:
             mode, reason, extra = classify(n, ctx)
@@ -517,7 +528,7 @@ def cmd_discover(a):
             continue
         item = {"repo": repo, "n": n, "url": pull.get("html_url"), "title": pull.get("title"),
                 "author": (pull.get("user") or {}).get("login"), "draft": pull.get("draft", False),
-                "head": pull["head"]["sha"], "base": pull["base"]["ref"], "key": key,
+                "head": pull["head"]["sha"], "base": pull["base"]["ref"], "key": key, "keys": pr_keys,
                 "ticket_type": (types.get(key) or {}).get("type", ""), "mode": mode, "reason": reason,
                 "created_at": pull.get("created_at"),
                 "size": {"additions": pull.get("additions"), "deletions": pull.get("deletions"), "files": pull.get("changed_files")},

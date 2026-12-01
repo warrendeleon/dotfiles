@@ -84,9 +84,11 @@ const DECISION = {
 
 // ---------- prompts ----------
 
+const ticketKeys = p => (p.keys?.length ? p.keys : p.key ? [p.key] : [])
+
 const laneFacts = p => `PULL REQUEST: newsuk/${p.repo}#${p.n} "${p.title}" by ${p.author}${p.draft ? ' (a draft)' : ''}, ${p.url}
 HEAD: ${p.head} on base ${p.base}. Size: +${p.size.additions} -${p.size.deletions} in ${p.size.files} files.
-TICKET: ${p.key || 'none found'}${p.ticket_type ? ` (${p.ticket_type})` : ''}
+TICKETS: ${ticketKeys(p).join(', ') || 'none found'}${p.ticket_type ? ` (${ticketKeys(p)[0]} is a ${p.ticket_type})` : ''}
 MODE: ${p.mode} (${p.reason})
 ${p.last_review ? `WARREN'S LAST REVIEW: ${p.last_review.state}${p.last_review.dismissed_from ? ` (was ${p.last_review.dismissed_from})` : ''} at ${p.last_review.commit_id} on ${p.last_review.submitted_at}, ${p.last_review.url || ''}` : "WARREN HAS NOT REVIEWED IT"}
 FOLDER: ${p.dir} (lane.json there holds all of this, with the threads)`
@@ -127,7 +129,7 @@ After each numbered step append one line to ${p.dir}/progress.log, e.g. echo "$(
 2. CONTEXT, read-only through gh; never check a branch out in a shared clone.
 - \`gh pr view ${p.n} --repo newsuk/${p.repo} --json title,body,author,isDraft,headRefOid,baseRefName,files,commits\` and \`gh pr diff ${p.n} --repo newsuk/${p.repo}\` (if GitHub refuses the whole diff, read each file's patch from \`gh api repos/newsuk/${p.repo}/pulls/${p.n}/files --paginate\`).
 - A file at head: \`gh api "repos/newsuk/${p.repo}/contents/<path>?ref=${p.head}" --jq .content | base64 -d\`; with ref=${p.base} for the base.
-- The ticket and its acceptance criteria: \`set -a; . ~/.secrets.env; set +a; curl -s -G -u "$JIRA_EMAIL:$JIRA_TOKEN" "https://\${JIRA_SITE#https://}/rest/api/3/issue/${p.key || '<key>'}" --data-urlencode fields=summary,description,issuetype\`.
+- Every ticket the PR delivers, and its acceptance criteria: ${(ticketKeys(p).length ? ticketKeys(p) : ['<key>']).map(k => `\`set -a; . ~/.secrets.env; set +a; curl -s -G -u "$JIRA_EMAIL:$JIRA_TOKEN" "https://\${JIRA_SITE#https://}/rest/api/3/issue/${k}" --data-urlencode fields=summary,description,issuetype,issuelinks\``).join(' and ')}. Also read every ticket one of these links as "has to be finished together with": this PR delivers it too, so its acceptance criteria count as this PR's.
 - The repo's review rules: every file in .agent/instructions at ${p.base} (\`gh api "repos/newsuk/${p.repo}/contents/.agent/instructions?ref=${p.base}"\`), plus .github/copilot-instructions.md and CONTRIBUTING.md if they exist.
 - Everything already said on the PR, by people and bots: \`gh api repos/newsuk/${p.repo}/pulls/${p.n}/reviews --paginate\`, \`.../pulls/${p.n}/comments --paginate\`, \`gh api repos/newsuk/${p.repo}/issues/${p.n}/comments --paginate\`.
 ${p.mode === 'rereview' ? `
@@ -141,7 +143,7 @@ ${JSON.stringify(cov || { ran: false, reason: 'not measured in this mode' })}
 Carry its gaps into the review as inline comments on their lines (red gaps are 🔴, yellow gaps are 🟡), merged with your own findings so one line never gets two comments. Check each gap against the code before you use it. If it did not run, read the tests yourself: a Bug ticket with no test that pins the fix, or new behaviour with no test, is still a 🔴.
 
 4. REVIEW${p.mode === 'replies' ? ' (skip in replies mode)' : ''}. A reading review: do not run the code.
-- Acceptance criteria: take them one by one from the ticket and decide from the code whether each is met. An unmet criterion is a 🔴 on the line that should meet it, or one body line when it has no line.
+- Acceptance criteria: take them one by one from every ticket in step 2 and decide from the code whether each is met. An unmet criterion is a 🔴 on the line that should meet it, or one body line when it has no line.
 - Edge cases: work out the cases the changed code paths and the brand configs it reaches can meet (empty, missing or malformed input; a boundary; an error or timeout; consent not given; a brand with and without the feature or on Prebid Server; first visit and returning reader; order and timing). A case the code mishandles, so that a reader or a brand breaks, is a 🔴. A case it handles that no test covers is a 🟡, merged with the coverage gaps.
 - Also: correctness bugs in the changed lines, breaches of the repo's own rules, misleading names, dead code, magic numbers, loose types.
 - Raise only what the code as written shows. A fault on a line this PR did not add or change is not this change's: leave it out unless it is serious, and then put it under a body heading "### Carried over". Steelman the author's choice before any 🔴. Work beyond the ticket's scope is reviewed like the rest of the code. It is never a decision for Warren: never put it in decisions_pending, and never raise scope itself as a finding. No suggestions to change .agent docs. Fewer, sharper comments: help the author fix things without overwhelming them.

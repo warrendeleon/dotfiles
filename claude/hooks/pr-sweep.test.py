@@ -323,6 +323,23 @@ class Texts(unittest.TestCase):
         self.assertEqual(self.call(ps.cmd_import_text), 1)
 
 
+class JiraKeys(unittest.TestCase):
+    def test_every_key_from_title_branch_and_jira_line_in_order(self):
+        pull = {"title": "fix(SCB-6492): enforce TCF choices", "head": {"ref": "fix/SCB-6492-ids"},
+                "body": "## Implements\n\nJIRA: [SCB-6492](https://x/browse/SCB-6492) and [SCB-6679](https://x/browse/SCB-6679)\n"}
+        self.assertEqual(ps.jira_keys(pull), ["SCB-6492", "SCB-6679"])
+        self.assertEqual(ps.jira_key(pull), "SCB-6492")
+
+    def test_keys_elsewhere_in_the_body_are_not_the_prs_tickets(self):
+        pull = {"title": "fix(SCB-6570): drop eid", "head": {"ref": "fix/SCB-6570"},
+                "body": "Relates to SCB-6580 (GPP check change). UTF-8 text."}
+        self.assertEqual(ps.jira_keys(pull), ["SCB-6570"])
+
+    def test_no_key(self):
+        self.assertEqual(ps.jira_keys({"title": "chore: bump", "head": {"ref": "chore/bump"}, "body": None}), [])
+        self.assertIsNone(ps.jira_key({"title": "chore: bump", "head": {"ref": "chore/bump"}}))
+
+
 class Concat(unittest.TestCase):
     def test_pages_are_joined(self):
         self.assertEqual(ps._concat_json('[1,2]\n[3]\n'), [1, 2, 3])
