@@ -144,7 +144,7 @@ Carry its gaps into the review as inline comments on their lines (red gaps are �
 - Acceptance criteria: take them one by one from the ticket and decide from the code whether each is met. An unmet criterion is a 🔴 on the line that should meet it, or one body line when it has no line.
 - Edge cases: work out the cases the changed code paths and the brand configs it reaches can meet (empty, missing or malformed input; a boundary; an error or timeout; consent not given; a brand with and without the feature or on Prebid Server; first visit and returning reader; order and timing). A case the code mishandles, so that a reader or a brand breaks, is a 🔴. A case it handles that no test covers is a 🟡, merged with the coverage gaps.
 - Also: correctness bugs in the changed lines, breaches of the repo's own rules, misleading names, dead code, magic numbers, loose types.
-- Raise only what the code as written shows. A fault on a line this PR did not add or change is not this change's: leave it out unless it is serious, and then put it under a body heading "### Carried over". Steelman the author's choice before any 🔴. No suggestions to change .agent docs. Fewer, sharper comments: help the author fix things without overwhelming them.
+- Raise only what the code as written shows. A fault on a line this PR did not add or change is not this change's: leave it out unless it is serious, and then put it under a body heading "### Carried over". Steelman the author's choice before any 🔴. Work beyond the ticket's scope is reviewed like the rest of the code. It is never a decision for Warren: never put it in decisions_pending, and never raise scope itself as a finding. No suggestions to change .agent docs. Fewer, sharper comments: help the author fix things without overwhelming them.
 
 5. NO OVERLAP. Leave out every point a colleague or Copilot already made on this PR, fixed or not, and list it in dropped_as_overlap. Do not restate a colleague's open blocking point; list it in open_points_by_others.
 
@@ -167,7 +167,7 @@ In replies mode, any dispute is dispute-holds, because only a review can withdra
 
 8. PROOFREAD every sentence you wrote, in the payload and the replies: subject first; the plain word; nothing said twice; nothing the author does not need. Edit the files.
 
-9. Return the structured result. decisions_pending holds anything you could not settle from the code: a scope or product question, a judgement call, a doubt about a finding.`
+9. Return the structured result. decisions_pending holds anything you could not settle from the code: a product question, a judgement call, a doubt about a finding.`
 
 const tightenPrompt = p => `${NEVER}
 
@@ -196,9 +196,9 @@ Read ${p.dir}/payload.json and every ${p.dir}/reply-*.json, the PR diff (\`gh pr
 1. Re-read the code behind every 🔴 and every reply. A 🔴 you cannot confirm from the code is cut or turned into a 🟡; if the review then has no 🔴, the event becomes APPROVE.
 2. Drop any reply that only acknowledges, thanks, agrees or has the last word. Keep one only when a question to Warren needs an answer or a claimed fix is not at the head.
 3. Hold the whole PR when any of these is true:
-   - the drafter left a decision you cannot settle from the code (decisions_pending). A point Warren approved with open, or an earlier 🟡 of his that is still not done, is already settled: it is never a reason to hold;
+   - the drafter left a decision you cannot settle from the code (decisions_pending). A point Warren approved with open, or an earlier 🟡 of his that is still not done, is already settled: it is never a reason to hold. A PR that goes beyond its ticket's scope is never a reason to hold either: its extra code is reviewed like the rest, and a scope item in decisions_pending is ignored;
    - a thread verdict is dispute-holds;
-   - a 🔴 rests on a product, scope or priority call rather than on what the code does;
+   - a 🔴 rests on a product or priority call rather than on what the code does (a 🔴 about scope alone is cut);
    - a gate finding on a file you keep was not fixed (the gate's fixer skipped it, or you cannot correct it from the code). A receipt that failed only because of a file you drop is not a reason to hold: the files you keep are gated again before anything is posted;
    - you are not sure the review is right.
 4. Otherwise post. You may edit: cut a comment, a sentence or a reply, correct a fact against the code, make the event follow the lights. Never add a finding; if one that matters is missing, hold. Keep the JSON valid and every traffic light in place. List each edit.

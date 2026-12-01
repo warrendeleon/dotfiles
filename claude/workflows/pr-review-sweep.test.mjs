@@ -144,6 +144,14 @@ test('a re-review treats points he approved with as settled, so they never hold 
   assert.match(calls[3].prompt, /A point Warren approved with open, or an earlier 🟡 of his that is still not done, is already settled: it is never a reason to hold/)
 })
 
+test('scope beyond the ticket is reviewed as code, never held for Warren', async () => {
+  const { calls } = await runWith([lane()], { coverage, draft: draft({ proposed_event: 'APPROVE', red: 0 }), tighten: tight, decide: decision() })
+  assert.match(calls[1].prompt, /Work beyond the ticket's scope is reviewed like the rest of the code\. It is never a decision for Warren: never put it in decisions_pending/)
+  assert.doesNotMatch(calls[1].prompt, /a scope or product question/)
+  assert.match(calls[3].prompt, /A PR that goes beyond its ticket's scope is never a reason to hold/)
+  assert.doesNotMatch(calls[3].prompt, /product, scope or priority call/)
+})
+
 test('no lanes, no agents', async () => {
   const { result, calls } = await runWith([], {})
   assert.deepEqual(result, [])
