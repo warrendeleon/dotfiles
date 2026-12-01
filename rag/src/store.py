@@ -10,6 +10,7 @@ from typing import Any
 import chromadb
 import yaml
 from chromadb.api.types import EmbeddingFunction, Documents, Embeddings
+from chromadb.api.shared_system_client import SharedSystemClient
 
 from .fts import FtsIndex, rrf_fuse
 
@@ -353,48 +354,33 @@ class Store:
             )
         logger.info("ChromaDB client reloaded")
 
-    def reset_client(self) -> None:
-        """Drop and rebuild the ChromaDB client to flush cached HNSW indexes."""
+    def _release_client(self) -> None:
+        """Drop the ChromaDB client and the system ChromaDB caches behind it.
+
+        ChromaDB keeps one System per path in a class-level cache, so deleting
+        the client alone frees nothing: the HNSW indexes stay in memory and the
+        next PersistentClient gets the same System back.
+        """
         import gc
 
-        old_client = self._client
-        old_collections = dict(self._collections)
-
-        try:
-            new_client = chromadb.PersistentClient(
-                path=str(self._db_path),
-                settings=chromadb.Settings(anonymized_telemetry=False),
-            )
-            new_collections: dict[str, chromadb.Collection] = {}
-            for name in COLLECTIONS:
-                new_collections[name] = new_client.get_or_create_collection(
-                    name=name,
-                    embedding_function=self._embed_fn,
-                    metadata={"hnsw:space": "cosine"},
-                )
-        except Exception:
-            logger.exception("Failed to create new ChromaDB client, keeping old one")
-            return
-
-        self._client = new_client
-        self._collections = new_collections
-        del old_client
-        old_collections.clear()
+        self._collections.clear()
+        self._client = None
+        SharedSystemClient.clear_system_cache()
         gc.collect()
+
+    def reset_client(self) -> None:
+        """Drop the ChromaDB client to flush cached HNSW indexes.
+
+        The client is rebuilt lazily by _ensure_client on next use.
+        """
+        self._release_client()
 
     def unload(self) -> None:
         """Release embedding model and ChromaDB client to free memory."""
-        import gc
-
         if hasattr(self._embed_fn, 'unload'):
             self._embed_fn.unload()
 
-        self._collections.clear()
-        if self._client is not None:
-            del self._client
-            self._client = None
-
-        gc.collect()
+        self._release_client()
         logger.info("Store unloaded, memory released")
 
     def collection(self, name: str) -> chromadb.Collection:
