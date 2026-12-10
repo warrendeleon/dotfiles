@@ -1,9 +1,9 @@
 export const meta = {
   name: 'pr-review-sweep',
-  description: 'Review lanes for the hourly PR sweep: coverage, draft, tighten, gate and decide for each PR; returns what to post and what to hold, and posts nothing',
+  description: 'Review lanes for the hourly PR sweep: coverage (or, for wiki PRs, build and facts), draft, tighten, gate and decide for each PR; returns what to post and what to hold, and posts nothing',
   whenToUse: 'Run by the pr-review-sweep scheduled task after `pr-sweep.py discover`. args: {lanes: [the lanes array of discover.json]}. Each lane is new, rereview or replies. Returns one result per lane with the exact post commands; the task posts them. Launch by scriptPath: ~/Developer/dotfiles/claude/workflows/pr-review-sweep.js.',
   phases: [
-    { title: 'Coverage', detail: 'worktree at head: changed-line coverage, revert test, targeted mutations' },
+    { title: 'Coverage', detail: 'code: changed-line coverage, revert test, targeted mutations; wiki: build, phone-width render and a fact check' },
     { title: 'Draft', detail: 'review payload and thread replies: ACs, edge cases, coverage gaps' },
     { title: 'Tighten', detail: 'tighten.md over every drafted text' },
     { title: 'Gate', detail: 'pr-review-check: checker, fixer, pr-check.sh receipt' },
@@ -82,6 +82,41 @@ const DECISION = {
   required: ['action', 'edited', 'edits', 'keep_files', 'hold_reason', 'note'],
 }
 
+// The team wiki is markdown, not code: its lanes swap Coverage for a build check and a fact check.
+const DOCS_REPOS = ['ncu-commercial-wiki']
+const isDocs = p => DOCS_REPOS.includes(p.repo)
+
+const DOCS_BUILD = {
+  type: 'object',
+  properties: {
+    ran: { type: 'boolean' },
+    reason: { type: 'string', description: 'why it did not run, or empty' },
+    build_ok: { type: 'boolean' },
+    build_errors: { type: 'array', items: { type: 'string' } },
+    pages: { type: 'array', items: { type: 'object', properties: {
+      file: { type: 'string' }, preview_url: { type: 'string' },
+      overflows_at_phone_width: { type: 'boolean' }, render_problems: { type: 'array', items: { type: 'string' } },
+    }, required: ['file', 'preview_url', 'overflows_at_phone_width', 'render_problems'] } },
+    worktree_removed: { type: 'boolean' },
+  },
+  required: ['ran', 'reason', 'build_ok', 'build_errors', 'pages', 'worktree_removed'],
+}
+
+const ACCURACY = {
+  type: 'object',
+  properties: {
+    claims_checked: { type: 'integer' },
+    wrong: { type: 'array', items: { type: 'object', properties: {
+      file: { type: 'string' }, line: { type: 'integer' }, claim: { type: 'string' },
+      verdict: { type: 'string', enum: ['wrong', 'unsupported', 'stale-tense'] },
+      evidence: { type: 'string', description: 'what the source at the cited commit shows, with its link' },
+      fix: { type: 'string' },
+    }, required: ['file', 'line', 'claim', 'verdict', 'evidence', 'fix'] } },
+    strengths: { type: 'array', items: { type: 'string' }, description: 'claims or sourcing done notably well' },
+  },
+  required: ['claims_checked', 'wrong', 'strengths'],
+}
+
 // ---------- prompts ----------
 
 const ticketKeys = p => (p.keys?.length ? p.keys : p.key ? [p.key] : [])
@@ -117,6 +152,48 @@ RE-REVIEW: first list the non-test source files whose own changes moved between 
    Leave out what nobody would test: logging, types, re-exports, constants with no logic. Each gap's text says what is untested, why it matters to a reader or a brand, and which test to add, in one or two plain sentences of British English.
 Write the result as JSON to ${p.dir}/coverage.json too.`
 
+const DOCS_RULES = p => `the repository's own rules, read at origin/${p.base} with \`git -C ${CLONES}/${p.repo} show origin/${p.base}:<path>\`: \`ai/writing-guide.md\` (how the words are written), \`site/src/design/components.md\` (every markdown component the site styles and when to use each), \`site/src/design/contributing.md\` (folders, file names, frontmatter, one topic per page) and the \`README.md\` of every folder the PR adds pages to (for example \`architecture/rfcs/README.md\` says what an RFC must contain)`
+
+const docsBuildPrompt = p => `${NEVER}
+
+You check that the wiki pages one pull request changes build and render. The site is built from the markdown with Astro.
+
+${laneFacts(p)}
+CLONE: ${CLONES}/${p.repo}. Other sessions use it: never check out, reset, stash, clean or commit in it. Work only in ${p.dir}.
+
+1. WORKTREE. \`git -C ${CLONES}/${p.repo} fetch --quiet --no-write-fetch-head origin +refs/heads/${p.base}:refs/remotes/origin/${p.base} refs/pull/${p.n}/head\`, then \`git -C ${CLONES}/${p.repo} worktree add --detach ${p.dir}/wt ${p.head}\`.
+2. BUILD. In ${p.dir}/wt/site: when ${CLONES}/${p.repo}/site/node_modules exists and the two site/package-lock.json files match (\`cmp -s\`), symlink it; otherwise \`npm ci --no-audit --no-fund\` (600000 ms timeout). Run \`npm run build\` and record every error or missing-field message it prints.
+3. PREVIEW. The changed pages: \`git -C ${p.dir}/wt diff --name-only $(git -C ${p.dir}/wt merge-base origin/${p.base} HEAD) HEAD -- '*.md'\`. Find the preview link in the PR's issue comments (the comment that starts with \`<!-- site-preview -->\`; \`gh api repos/newsuk/${p.repo}/issues/${p.n}/comments --paginate\`). A page's address is its path without \`.md\` (\`README.md\` is its folder). With Playwright from ${p.dir}/wt/site/node_modules, or the cached Chromium at ~/Library/Caches/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-mac-arm64/chrome-headless-shell passed as executablePath, open each changed page of the preview at 390 by 844 and record: whether document.documentElement.scrollWidth exceeds the window width, any element wider than the window (its tag and text), a diagram that shows an error in place of a drawing, and a broken image. Keep the script in ${p.dir}. If the preview is not up yet or is older than ${p.head.slice(0, 7)}, say so in reason and use \`npm run preview\` on the worktree build instead.
+4. CLEAN UP. \`git -C ${CLONES}/${p.repo} worktree remove --force ${p.dir}/wt\`, and confirm it is gone from \`git -C ${CLONES}/${p.repo} worktree list\`.
+Write the result as JSON to ${p.dir}/build.json too.`
+
+const accuracyPrompt = p => `${NEVER}
+
+You check every factual claim in the wiki pages one pull request adds or changes. A wrong fact in a team wiki misleads every later reader, so this is the check that matters most.
+
+${laneFacts(p)}
+Read the changed pages at the head (\`gh api "repos/newsuk/${p.repo}/contents/<path>?ref=${p.head}" --jq .content | base64 -d\`) and the PR diff. Read ~/.wiki/personal/writing/accuracy-and-reproducibility.md for what counts as evidence. Then, for each claim on an added or changed line:
+- a link to a file and line at a commit: open it at that commit (\`gh api "repos/newsuk/<repo>/contents/<path>?ref=<sha>"\`, or \`git -C ${CLONES}/<repo> show <sha>:<path>\` when the clone has the commit) and check it says what the page says;
+- a statement of what code does, calls or reads: read the code at the commit the page cites, or at the head of the default branch when it cites none;
+- "nothing reads X", "no code does Y" and other absence claims: search for it (\`git grep\` at the cited commit, several spellings) before you accept it;
+- numbers, counts, versions, dates and names of branches, files, people and tickets: check each one (a branch with \`gh api repos/newsuk/<repo>/branches/<name>\`, a ticket through the Jira API with \`set -a; . ~/.secrets.env; set +a\`);
+- tense: the present tense says what is true today. A proposal written in the present tense is "stale-tense".
+Check the claims a reader would act on first. If there are too many to check them all, say how many you checked and which sections you left. A claim you could not check is not wrong: leave it out. "unsupported" is a claim whose cited source does not say it. Record in strengths only sourcing a reviewer would praise: pinned links, an absence claim that names its search, a number with its source.`
+
+const docsChecks = (p, cov) => `3. BUILD AND FACTS. Two stages checked the pages at the head:
+BUILD: ${JSON.stringify(cov?.build || { ran: false, reason: 'not run in this mode' })}
+FACTS: ${JSON.stringify(cov?.accuracy || { claims_checked: 0, wrong: [], strengths: [] })}
+Check each wrong fact against its source before you use it. A confirmed wrong fact, or an "unsupported" one a reader would act on, is a 🔴 on its line; a stale tense is a 🟡. A build error is a 🔴; a page that overflows at phone width or shows a broken diagram or image is a 🟡.
+
+4. REVIEW${p.mode === 'replies' ? ' (skip in replies mode)' : ''}. These are wiki pages, not code. Read ${DOCS_RULES(p)}. Judge the pages against those rules, which are the standard the author was given, not against Warren's own guides (those govern only the words of your review). Report a breach only when you can name the rule it breaks; another wording you would prefer is not a finding. Answer each question:
+- Writing: does the text follow \`ai/writing-guide.md\`?
+- Place and split: right folder, kebab-case names, complete frontmatter, a \`last-reviewed\` that matches a full check, one topic per page. Is a page long enough, or does it carry enough separate jobs, that the folder's README rules or an existing example in the same folder (such as \`architecture/rfcs/cmp-wrapper/\`) say it should be a summary README plus pages? Should it be merged into a page that already exists? Does it copy a fact another page holds, where a link would do?
+- Components and formatting: is each piece in the component \`components.md\` gives for it, used the way that page says (callout type, heading levels and names, bold, tables, lists, code blocks, diagrams and their labels)? Would another component explain something better: a diagram for a flow, a table for a comparison, a callout for what the reader must not miss, numbered steps for a procedure?
+- What is missing: does the page carry everything its folder's README requires (an RFC: the problem, the evidence, the options and the one recommended, and its cost; an ADR: its own fields)? Sources, links to related wiki pages (search the wiki with \`git -C ${CLONES}/${p.repo} grep -n\` at origin/${p.base}), an owner for each open question?
+- What is good: the choices worth keeping, such as a clear decision, pinned sources, an absence claim that names its search, a well-chosen component. These are 🟢 comments on their lines, specific about what works, never general praise.
+Lights: a wrong fact, a build error, a required section missing, or a page that the folder's rules say must be split is a 🔴. A writing, component or formatting breach and anything worth adding is a 🟡. Fewer, sharper comments: at most eight inline 🔴 and 🟡 together. When there are more, keep those that change what a reader understands, and put the rest as one short body bullet each, or leave them out when a bigger fix (a split) would remove them. A breach that appears many times is one comment on its first line that says where else.
+Steelman the author's choice before any 🔴. No suggestions to change .agent docs or the rule pages themselves.`
+
 const reviewPrompt = (p, cov) => `${NEVER}
 
 You draft Warren de León's GitHub review of one pull request (he is Principal Engineer, Commercial Technology, News UK) and, where needed, his answers in his own review threads. A decider reads your drafts next and they may be posted with no one else reading them, so every claim must hold against the code at the head.
@@ -138,7 +215,7 @@ A point Warren left open in a review where he approved (a 🟡, or a "Carried ov
 ` : ''}${p.mode === 'replies' ? `
 REPLIES ONLY. Warren has already reviewed this head. Do not write payload.json and do not review the code afresh: only judge the threads in step 6. proposed_event is NONE.
 ` : ''}
-3. COVERAGE. The coverage stage measured the tests at the head:
+${isDocs(p) ? docsChecks(p, cov) : `3. COVERAGE. The coverage stage measured the tests at the head:
 ${JSON.stringify(cov || { ran: false, reason: 'not measured in this mode' })}
 Carry its gaps into the review as inline comments on their lines (red gaps are 🔴, yellow gaps are 🟡), merged with your own findings so one line never gets two comments. Check each gap against the code before you use it. If it did not run, read the tests yourself: a Bug ticket with no test that pins the fix, or new behaviour with no test, is still a 🔴.
 
@@ -146,7 +223,7 @@ Carry its gaps into the review as inline comments on their lines (red gaps are �
 - Acceptance criteria: take them one by one from every ticket in step 2 and decide from the code whether each is met. An unmet criterion is a 🔴 on the line that should meet it, or one body line when it has no line.
 - Edge cases: work out the cases the changed code paths and the brand configs it reaches can meet (empty, missing or malformed input; a boundary; an error or timeout; consent not given; a brand with and without the feature or on Prebid Server; first visit and returning reader; order and timing). A case the code mishandles, so that a reader or a brand breaks, is a 🔴. A case it handles that no test covers is a 🟡, merged with the coverage gaps.
 - Also: correctness bugs in the changed lines, breaches of the repo's own rules, misleading names, dead code, magic numbers, loose types.
-- Raise only what the code as written shows. A fault on a line this PR did not add or change is not this change's: leave it out unless it is serious, and then put it under a body heading "### Carried over". Steelman the author's choice before any 🔴. Work beyond the ticket's scope is reviewed like the rest of the code. It is never a decision for Warren: never put it in decisions_pending, and never raise scope itself as a finding. No suggestions to change .agent docs. Fewer, sharper comments: help the author fix things without overwhelming them.
+- Raise only what the code as written shows. A fault on a line this PR did not add or change is not this change's: leave it out unless it is serious, and then put it under a body heading "### Carried over". Steelman the author's choice before any 🔴. Work beyond the ticket's scope is reviewed like the rest of the code. It is never a decision for Warren: never put it in decisions_pending, and never raise scope itself as a finding. No suggestions to change .agent docs. Fewer, sharper comments: help the author fix things without overwhelming them.`}
 
 5. NO OVERLAP. Leave out every point a colleague or Copilot already made on this PR, fixed or not, and list it in dropped_as_overlap. Do not restate a colleague's open blocking point; list it in open_points_by_others.
 
@@ -161,7 +238,7 @@ In replies mode, any dispute is dispute-holds, because only a review can withdra
 {"commit_id": "${p.head}", "event": "APPROVE" or "REQUEST_CHANGES", "body": "...", "comments": [{"path": "...", "line": N, "side": "RIGHT", "body": "..."}, {"path": "...", "start_line": A, "start_side": "RIGHT", "line": B, "side": "RIGHT", "body": "..."}]}
 - Every line and start_line is a line number in the file at the head that sits inside a hunk of the diff. Take it from the file at head, never by counting from a hunk header.
 - Each comment starts with exactly one of "🟢 **Good:**", "🟡 **Suggestion:**", "🔴 **Change requested:**", then says what the code does, why it matters and what to change, once. A plain fenced code block only when showing the fix is clearer than describing it. No \`\`\`suggestion blocks.
-- At most one 🟢, and only when it tells the author something worth keeping.
+${isDocs(p) ? '- Up to three 🟢, each on the line of a choice worth keeping (step 4 says which).' : '- At most one 🟢, and only when it tells the author something worth keeping.'}
 - event: REQUEST_CHANGES if any 🔴, or a colleague's blocking point is still open at the head; otherwise APPROVE. Never COMMENT.
 - body: for REQUEST_CHANGES one short line that repeats nothing inline (when an earlier point of Warren's is still open, say so and let the thread reply carry the detail; when the only reason is a colleague's open point, link that comment). For APPROVE an empty string unless the author needs one line the comments do not give.
 - Never in the text: how the review was done ("checked", "verified", "ran", "I read", "mutation", "coverage run"), severity tags, the event name, a Recommendation heading, any mention of AI.
@@ -232,6 +309,10 @@ const results = await pipeline(
   lanes,
   // pipeline() drops an item whose stage returns null, so replies mode passes a placeholder, not null.
   p => p.mode === 'replies' ? { ran: false, reason: 'not measured in replies mode' }
+    : isDocs(p) ? parallel([
+      () => agent(docsBuildPrompt(p), { label: `build ${tag(p)}`, phase: 'Coverage', schema: DOCS_BUILD, model: 'sonnet', effort: 'low' }),
+      () => agent(accuracyPrompt(p), { label: `facts ${tag(p)}`, phase: 'Coverage', schema: ACCURACY, model: 'opus', effort: 'high' }),
+    ]).then(([build, accuracy]) => ({ ran: true, build, accuracy }))
     : agent(coveragePrompt(p), { label: `coverage ${tag(p)}`, phase: 'Coverage', schema: COVERAGE, model: 'opus', effort: 'medium' }),
   async (cov, p) => {
     const draft = await agent(reviewPrompt(p, cov), { label: `draft ${tag(p)}`, phase: 'Draft', schema: DRAFT, model: 'opus', effort: 'high' })

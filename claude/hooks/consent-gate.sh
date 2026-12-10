@@ -101,7 +101,7 @@ if not label:
 # exact outward command unattended. A scheduled run has no human turn (its prompt
 # arrives as a <scheduled-task> block), so without this every such push was blocked.
 # The whole command must match: no chaining, no other branch or remote.
-_SWEEP_REPOS = r"(?:ncu-ad-manager|ncu-commercial-assets|nuk-cdn)"
+_SWEEP_REPOS = r"(?:ncu-ad-manager|ncu-commercial-assets|nuk-cdn|ncu-commercial-wiki)"
 _SWEEP_RUN = r"/Users/warrendeleon/\.claude/pr-review-sweep/runs/\d{8}-\d{4}/"
 STANDING = {
     # 2 Oct 2026: "configure this routine so I never ever have to interact again".
@@ -231,10 +231,10 @@ if (tool == "Bash" and not any(re.search(NEG, t) for t in turns)
 # 20 Oct 2026: "review the tickets in PR review ... You decided what to publish, just make sure they
 # follow writing-guides.md". Later turns ask only for "same procedure as before", which carries no
 # go-word, so the window lost the go once that message was nine turns back (21 Oct, #3472). Only one
-# review payload posted to ncu-ad-manager, ncu-commercial-assets or nuk-cdn (added 28 Oct) passes, only while a recent turn
+# review payload posted to ncu-ad-manager, ncu-commercial-assets, nuk-cdn (added 28 Oct) or ncu-commercial-wiki (10 Dec) passes, only while a recent turn
 # asks for a review, and never past a veto. verify-receipt.sh still requires a clean receipt for it.
 REVIEW_POST = re.compile(
-    r"gh api repos/newsuk/(?:ncu-ad-manager|ncu-commercial-assets|nuk-cdn)/pulls/\d+/reviews"
+    r"gh api repos/newsuk/(?:ncu-ad-manager|ncu-commercial-assets|nuk-cdn|ncu-commercial-wiki)/pulls/\d+/reviews"
     r" --input /\S+/payload\.json(?: --jq '[^'\n]*')?"
 )
 if (tool == "Bash" and not any(re.search(NEG, t) for t in turns)

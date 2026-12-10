@@ -43,11 +43,14 @@ def git_email():
 
 
 OWNER = "newsuk"
-REPOS = ("ncu-ad-manager", "ncu-commercial-assets", "nuk-cdn")
+REPOS = ("ncu-ad-manager", "ncu-commercial-assets", "nuk-cdn", "ncu-commercial-wiki")
 ME = "warrendeleon"
 TEAM = "commercial-tech"  # his team; GitHub clears its review request once one member reviews
 MY_EMAILS = git_email()
 CAP = 3
+# A wiki review lane runs two more agents (build, facts) than a code lane, so one a run; replies lanes run no extra agents.
+DOCS_REPOS = ("ncu-commercial-wiki",)
+DOCS_CAP = 1
 STALE_DAYS = 30
 ASKED_AGAIN = "his review was asked for again after the hold: "
 LOCK_STALE = dt.timedelta(hours=3)
@@ -396,6 +399,19 @@ def classify(pr, ctx):
     return mode, reason, extra
 
 
+def pick_lanes(lanes):
+    """The first CAP lanes in order, with at most DOCS_CAP wiki review lanes; the rest wait for the next run."""
+    work, deferred, docs = [], [], 0
+    for item in lanes:
+        heavy = item["repo"] in DOCS_REPOS and item.get("mode") != "replies"
+        if len(work) < CAP and not (heavy and docs >= DOCS_CAP):
+            work.append(item)
+            docs += heavy
+        else:
+            deferred.append(item)
+    return work, deferred
+
+
 # ---------- discover ----------
 
 def fetch_pr(repo, n, held_head=None, team_check=False):
@@ -551,7 +567,7 @@ def cmd_discover(a):
             skipped.append({"pr": f"{repo}#{n}", "reason": reason})
 
     lanes = order_lanes(lanes)
-    work, deferred = lanes[:CAP], lanes[CAP:]
+    work, deferred = pick_lanes(lanes)
     for item in work:
         os.makedirs(item["dir"], exist_ok=True)
         with open(os.path.join(item["dir"], "lane.json"), "w", encoding="utf-8") as fh:

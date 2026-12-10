@@ -346,5 +346,24 @@ class Concat(unittest.TestCase):
         self.assertEqual(ps._concat_json('{"a":1}'), [{"a": 1}])
 
 
+class PickLanes(unittest.TestCase):
+    lane = staticmethod(lambda repo, n, mode="new": {"repo": repo, "n": n, "mode": mode})
+
+    def test_one_wiki_review_lane_a_run(self):
+        lanes = [self.lane("ncu-commercial-wiki", 1), self.lane("ncu-commercial-wiki", 2), self.lane("ncu-ad-manager", 3)]
+        work, deferred = ps.pick_lanes(lanes)
+        self.assertEqual([x["n"] for x in work], [1, 3])
+        self.assertEqual([x["n"] for x in deferred], [2])
+
+    def test_wiki_replies_lanes_do_not_count(self):
+        lanes = [self.lane("ncu-commercial-wiki", 1), self.lane("ncu-commercial-wiki", 2, "replies")]
+        self.assertEqual([x["n"] for x in ps.pick_lanes(lanes)[0]], [1, 2])
+
+    def test_cap_still_holds(self):
+        lanes = [self.lane("ncu-ad-manager", n) for n in range(5)]
+        work, deferred = ps.pick_lanes(lanes)
+        self.assertEqual((len(work), len(deferred)), (ps.CAP, 5 - ps.CAP))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
