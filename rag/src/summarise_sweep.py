@@ -29,6 +29,7 @@ from typing import Iterable, Iterator
 
 from .parsers.jsonl import parse_conversation
 from .queue_db import JobQueue, JobType, _file_hash
+from .speech import speech_active
 from .summariser import (
     DEFAULT_MODEL,
     HollowSummary,
@@ -579,6 +580,9 @@ def sweep(
             break
 
     def _one(path: Path) -> str:
+        # A sweep gives way to speech; a session asked for by name is still done
+        if not only_session and speech_active():
+            return "deferred"
         return summarise_one(path, ledger, model, dry_run=dry_run,
                              index_queue=index_queue, origins=origins)
 

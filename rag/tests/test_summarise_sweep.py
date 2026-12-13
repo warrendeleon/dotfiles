@@ -664,3 +664,26 @@ def test_summarise_one_skips_pipeline(tmp_path: Path, monkeypatch) -> None:
     led = SummaryLedger(db_path=tmp_path / "l.db")
     assert sweep.summarise_one(t, led, "haiku", index_queue=JobQueue(db_path=tmp_path / "q.db")) == "skipped"
     assert led.get("pipe0001")["status"] == "skipped"
+
+
+def test_sweep_gives_way_to_speech_but_a_named_session_is_done(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(sweep, "CLAUDE_PROJECTS_DIR", tmp_path / "projects")
+    monkeypatch.setattr(sweep, "hub_session_origins", lambda: {})
+    monkeypatch.setattr(sweep, "WIKI_SESSIONS_ROOT", tmp_path / "wiki")
+    monkeypatch.setattr(sweep, "run_claude", lambda *a, **k: _fake_envelope(_good_fields()))
+    monkeypatch.setattr(sweep, "speech_active", lambda: True)
+
+    proj = tmp_path / "projects" / "-Users-w-Developer"
+    proj.mkdir(parents=True)
+    old = proj / "old12345.jsonl"
+    _write_jsonl(old, 6)
+    now = time.time()
+    os.utime(old, (now - 3600, now - 3600))
+
+    led = SummaryLedger(db_path=tmp_path / "l.db")
+    q = JobQueue(db_path=tmp_path / "q.db")
+    assert sweep.sweep(model="sonnet", idle_minutes=30, ledger=led, index_queue=q) == {"deferred": 1}
+    assert led.get("old12345") is None
+
+    sweep.sweep(model="sonnet", only_session="old12345", ledger=led, index_queue=q)
+    assert led.get("old12345")["status"] == "written"

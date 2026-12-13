@@ -15,6 +15,7 @@ from typing import Any
 from .queue_db import JobQueue, JobType
 from .store import Store
 from .parsers.jsonl import parse_conversation
+from .speech import speech_active
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,7 @@ class Indexer:
         self._paused = False
         self._throttling = False
         self._session_blocked = False
+        self._speech_blocked = False
         self._idle_unloaded = False
         self._last_job_time = time.monotonic()
         self._job_delay, self._throttle_delay = _load_delays()
@@ -179,7 +181,9 @@ class Indexer:
 
         self._last_session_check = now
         # `pgrep -x claude` doesn't reliably match the Claude CLI on macOS — read
-        # the comm column from ps directly and look for an exact "claude" entry.
+        # the comm column from ps directly. A terminal session shows as "claude";
+        # a desktop-app session shows as the full path to its "claude" binary,
+        # so compare the basename. The app itself is "Claude" and does not match.
         active = False
         try:
             result = subprocess.run(
@@ -188,7 +192,7 @@ class Indexer:
             )
             if result.returncode == 0:
                 for line in result.stdout.splitlines():
-                    if line.strip() == "claude":
+                    if Path(line.strip()).name == "claude":
                         active = True
                         break
         except Exception:
@@ -202,6 +206,14 @@ class Indexer:
             logger.info("No Claude sessions running, resuming indexing")
 
         self._cached_session_active = active
+        return active
+
+    def _speech_active(self) -> bool:
+        """Check if MONDAY's speech server is in use: it shares the GPU with the embedder."""
+        active = speech_active()
+        if active != self._speech_blocked:
+            self._speech_blocked = active
+            logger.info("Speech in use, pausing indexing" if active else "Speech idle, resuming indexing")
         return active
 
     def _heartbeat(self) -> None:
@@ -301,12 +313,21 @@ class Indexer:
         documents = []
         metadatas = []
 
+        # A transcript is re-queued every time it grows. Embed only the turns
+        # whose text is new or differs from what is stored: the last turn is
+        # often first seen without its answer, so compare text, not identifiers.
+        stored = self.store.stored_documents(
+            "conversations", [turn["identifier"] for turn in turns]
+        )
+
         for turn in turns:
             text = turn["text"]
             if not text or not text.strip():
                 continue
             if len(text) > MAX_EMBED_CHARS:
                 text = text[:MAX_EMBED_CHARS]
+            if stored.get(turn["identifier"]) == text:
+                continue
             identifiers.append(turn["identifier"])
             documents.append(text)
             metadatas.append(turn["metadata"])
@@ -391,7 +412,7 @@ class Indexer:
         )
 
         while self._running:
-            idle = self._should_pause() or self._session_active()
+            idle = self._should_pause() or self._session_active() or self._speech_active()
 
             # Idle-unload runs regardless of *why* we're idle — battery pause,
             # active Claude session, or just an empty queue. Previously this
@@ -432,7 +453,7 @@ class Indexer:
             for job in jobs:
                 if not self._running:
                     break
-                if self._should_pause() or self._session_active():
+                if self._should_pause() or self._session_active() or self._speech_active():
                     break
                 self.process_job(job)
                 gc.collect()

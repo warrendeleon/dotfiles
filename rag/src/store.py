@@ -446,6 +446,14 @@ class Store:
         except Exception:
             logger.exception("FTS batch upsert failed (vector upsert kept)")
 
+    def stored_documents(self, collection_name: str, identifiers: list[str]) -> dict[str, str]:
+        """Map each identifier already in the collection to its stored text."""
+        if not identifiers:
+            return {}
+        by_id = {_doc_id(collection_name, ident): ident for ident in identifiers}
+        res = self.collection(collection_name).get(ids=list(by_id), include=["documents"])
+        return {by_id[i]: doc for i, doc in zip(res["ids"], res["documents"])}
+
     def search(
         self,
         query: str,

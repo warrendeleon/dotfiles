@@ -49,3 +49,9 @@ def fake_store(tmp_path):
     """A Store backed by ChromaDB on a tmp path with the fake embedder."""
     from src.store import Store
     return Store(db_path=tmp_path / "chroma", embedding_fn=FakeEmbed())
+
+
+@pytest.fixture(autouse=True)
+def _no_live_speech_marker(tmp_path, monkeypatch):
+    """Tests never read this Mac's real speech marker."""
+    monkeypatch.setattr("src.speech.SPEECH_FILE", tmp_path / "no-speech-marker")
