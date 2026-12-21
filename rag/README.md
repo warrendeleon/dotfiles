@@ -105,7 +105,7 @@ Override by setting `embedding_model` in `~/.rag/config.yaml`. A bare name such 
 
 ### Rebuilding the index
 
-Stop the indexer first (`launchctl unload ~/Library/LaunchAgents/com.dotfiles.rag-indexer.plist`) and start it again afterwards. Run the commands from the rag directory with the `~/.rag/venv` Python. Both rebuild commands can be stopped at any point and run again with the same command; what the rerun does is described with each. Run one rebuild command at a time: nothing stops two from running together, and the second can fail with an error saying that a collection does not exist.
+Stop the indexer first (`launchctl unload ~/Library/LaunchAgents/com.dotfiles.rag-indexer.plist`) and start it again afterwards. Run the commands from the rag directory with the `~/.rag/venv` Python. Both rebuild commands can be stopped at any point and run again with the same command; what the rerun does is described with each. Run one rebuild command at a time: nothing stops two from running together, and two at once can leave a stray copy that stops the store opening or, if the model was changed in between, collections embedded with two models.
 
 After a change of embedding model or backend, the store refuses to open and the error names both models, because vectors from different models cannot be mixed. The store can only check what a collection records about its embedding: the function and, for Ollama and sentence-transformers, the model. The configured string must equal the recorded one exactly: `mxbai-embed-large` and `mxbai-embed-large:latest`, or two spellings that differ in capital letters, count as different models and are refused. Setting `embedding_model` to the recorded spelling clears that refusal without a re-embed.
 
