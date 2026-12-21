@@ -372,6 +372,39 @@ def test_resume_resummary_removes_orphan_page(tmp_path: Path, monkeypatch) -> No
     assert led.get("resume12")["page_path"] == str(pages[0])
 
 
+def test_resume_resummary_queues_the_old_page_for_deindexing(tmp_path: Path, monkeypatch) -> None:
+    # The superseded page is gone from disk, so its chunks must be dropped from the
+    # index too. The sweep queues the old path as a WIKI job; the indexer sees the
+    # missing file and removes the chunks.
+    monkeypatch.setattr(sweep, "WIKI_SESSIONS_ROOT", tmp_path / "wiki")
+    titles = iter(["First title before resume", "Second title after resume"])
+
+    def _mock(*a, **k):
+        f = _good_fields()
+        f["title"] = next(titles)
+        return _fake_envelope(f)
+
+    monkeypatch.setattr(sweep, "run_claude", _mock)
+    proj = tmp_path / "projects" / "-Users-w-Developer"
+    proj.mkdir(parents=True)
+    t = proj / "resume12.jsonl"
+    _write_jsonl(t, 6)
+    led = SummaryLedger(db_path=tmp_path / "l.db")
+    q = JobQueue(db_path=tmp_path / "q.db")
+    origins = {"resume12": "mbp16"}
+
+    sweep.summarise_one(t, led, model="sonnet", origins=origins, index_queue=q)
+    old_page = Path(led.get("resume12")["page_path"])
+    for first_run_job in q.dequeue(batch_size=10):  # the indexer indexed the first page
+        q.complete(first_run_job.id, first_run_job.file_hash)
+    sweep.summarise_one(t, led, model="sonnet", origins=origins, index_queue=q)
+
+    assert not old_page.exists()
+    queued = {j.file_path for j in q.dequeue(batch_size=10) if j.job_type == JobType.WIKI.value}
+    assert str(old_page) in queued
+    assert led.get("resume12")["page_path"] in queued
+
+
 def test_acquire_lock_is_mutually_exclusive(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(sweep, "LOCK_PATH", tmp_path / "summariser.lock")
     first = sweep.acquire_lock()

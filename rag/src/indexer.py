@@ -367,9 +367,18 @@ class Indexer:
 
         Used for the session summaries the sweep enqueues, so a new page becomes
         searchable through the one shared embedder rather than the sweep loading
-        its own. upsert_batch feeds both Chroma and the FTS keyword index.
+        its own. upsert_batch feeds both Chroma and the FTS keyword index. A
+        queued path that no longer exists is de-indexed instead.
         """
         from .parsers.markdown import parse_wiki_page
+
+        if not path.exists():
+            # A page the sweep replaced or removed: drop its chunks from both
+            # search legs, or the old text stays searchable.
+            self.store.delete_page("wiki", str(path))
+            self._heartbeat()
+            logger.info("Removed deleted wiki page from the index: %s", path.name)
+            return
 
         wiki_root = Path(os.environ.get("RAG_WIKI_ROOT") or (Path.home() / ".wiki"))
         try:

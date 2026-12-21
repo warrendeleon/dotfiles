@@ -457,6 +457,12 @@ def summarise_one(
             if old.is_file():
                 old.unlink()
                 logger.info("removed superseded page for %s: %s", session_id[:8], old.name)
+                # The indexer finds the file gone and drops its chunks from the index.
+                if index_queue is not None:
+                    try:
+                        index_queue.enqueue(str(old), JobType.WIKI.value, priority=50)
+                    except Exception:
+                        logger.warning("could not enqueue removal of %s", old.name)
         except OSError:
             logger.warning("could not remove superseded page %s", prev_path)
 

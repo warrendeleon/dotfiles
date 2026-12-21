@@ -52,3 +52,44 @@ def test_indexer_skips_excluded_policy_page(fake_store, tmp_path: Path, monkeypa
 
     assert fake_store.collection("wiki").count() == 0
     assert not fake_store._fts.search("thing")
+
+
+def test_indexer_drops_the_chunks_of_a_deleted_wiki_page(fake_store, tmp_path: Path, monkeypatch) -> None:
+    wiki_root = tmp_path / "wiki"
+    (wiki_root / "sessions" / "mac").mkdir(parents=True)
+    page = wiki_root / "sessions" / "mac" / "2026-06-07-old-title.md"
+    page.write_text(
+        "---\ntitle: Old title\ntype: session\nsession_id: abc\n---\n\n"
+        "## Summary\n\nwork on the caching eviction path\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RAG_WIKI_ROOT", str(wiki_root))
+    idx = Indexer(store=fake_store, queue=JobQueue(db_path=tmp_path / "q.db"))
+    idx._process_wiki_page(page)
+    assert fake_store.collection("wiki").count() >= 1
+
+    page.unlink()  # the sweep replaced it with a page under a new title
+    idx._process_wiki_page(page)
+
+    assert fake_store.collection("wiki").count() == 0
+    assert not fake_store._fts.search("caching")
+
+
+def test_indexer_keeps_other_pages_when_one_is_deleted(fake_store, tmp_path: Path, monkeypatch) -> None:
+    wiki_root = tmp_path / "wiki"
+    (wiki_root / "sessions" / "mac").mkdir(parents=True)
+    gone = wiki_root / "sessions" / "mac" / "gone.md"
+    kept = wiki_root / "sessions" / "mac" / "kept.md"
+    gone.write_text("---\ntitle: Gone\n---\n\n## S\n\nalpha topic text\n", encoding="utf-8")
+    kept.write_text("---\ntitle: Kept\n---\n\n## S\n\nbeta topic text\n", encoding="utf-8")
+    monkeypatch.setenv("RAG_WIKI_ROOT", str(wiki_root))
+    idx = Indexer(store=fake_store, queue=JobQueue(db_path=tmp_path / "q.db"))
+    idx._process_wiki_page(gone)
+    idx._process_wiki_page(kept)
+
+    gone.unlink()
+    idx._process_wiki_page(gone)
+
+    assert fake_store.collection("wiki").count() >= 1
+    assert fake_store._fts.search("beta")
+    assert not fake_store._fts.search("alpha")
