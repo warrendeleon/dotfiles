@@ -75,6 +75,86 @@ def _load_delays() -> tuple[float, float]:
     return job_delay, throttle_delay
 
 
+def index_conversation(
+    store: Store,
+    path: Path,
+    *,
+    force: bool = False,
+    heartbeat: Any = None,
+) -> int:
+    """Index one transcript's turns. Returns the number of turns embedded.
+
+    A transcript is re-queued every time it grows. Unless `force` is set, embed
+    only the turns whose text is new or differs from what is stored: the last
+    turn is often first seen without its answer, so compare text, not
+    identifiers. Rows this file once produced under ids the parser no longer
+    emits (turn numbers shift when the parser changes) are deleted afterwards;
+    rows of other files are never touched.
+    """
+    turns = parse_conversation(path)
+    if not turns:
+        logger.info("No turns extracted from %s", path)
+        return 0
+
+    identifiers = []
+    documents = []
+    metadatas = []
+
+    stored = {} if force else store.stored_documents(
+        "conversations", [turn["identifier"] for turn in turns]
+    )
+
+    for turn in turns:
+        text = turn["text"]
+        if not text or not text.strip():
+            continue
+        if len(text) > MAX_EMBED_CHARS:
+            text = text[:MAX_EMBED_CHARS]
+        if stored.get(turn["identifier"]) == text:
+            continue
+        identifiers.append(turn["identifier"])
+        documents.append(text)
+        metadatas.append(turn["metadata"])
+
+    total = len(documents)
+    batches = (total + EMBED_BATCH_SIZE - 1) // EMBED_BATCH_SIZE
+    if batches > BATCH_LOG_INTERVAL:
+        logger.info("Embedding %d turns in %d batches for %s", total, batches, path.name)
+    t_start = time.monotonic()
+    for bi, i in enumerate(range(0, total, EMBED_BATCH_SIZE)):
+        t0 = time.monotonic()
+        store.upsert_batch(
+            collection_name="conversations",
+            identifiers=identifiers[i:i + EMBED_BATCH_SIZE],
+            documents=documents[i:i + EMBED_BATCH_SIZE],
+            metadatas=metadatas[i:i + EMBED_BATCH_SIZE],
+        )
+        if heartbeat:
+            heartbeat()
+        dt = time.monotonic() - t0
+        if dt > 30:
+            # A single embed batch shouldn't take 30s. Log the offender so
+            # we can spot pathological turns before the watchdog fires.
+            sizes = [len(d) for d in documents[i:i + EMBED_BATCH_SIZE]]
+            logger.warning(
+                "Slow batch %d/%d in %s: %.1fs, char sizes=%s",
+                bi + 1, batches, path.name, dt, sizes,
+            )
+        if batches > BATCH_LOG_INTERVAL and (bi + 1) % BATCH_LOG_INTERVAL == 0:
+            elapsed = time.monotonic() - t_start
+            logger.info(
+                "Progress %s: batch %d/%d (%.0f%%) elapsed=%.1fs",
+                path.name, bi + 1, batches, 100.0 * (bi + 1) / batches, elapsed,
+            )
+
+    removed = store.delete_stale(
+        "conversations", str(path), [turn["identifier"] for turn in turns]
+    )
+    if removed:
+        logger.info("Removed %d stale turn rows for %s", removed, path.name)
+    return total
+
+
 class Indexer:
     """Background worker that processes the conversation job queue."""
 
@@ -304,63 +384,7 @@ class Indexer:
 
     def _process_conversation(self, path: Path) -> None:
         """Index conversation turns from a JSONL file."""
-        turns = parse_conversation(path)
-        if not turns:
-            logger.info("No turns extracted from %s", path)
-            return
-
-        identifiers = []
-        documents = []
-        metadatas = []
-
-        # A transcript is re-queued every time it grows. Embed only the turns
-        # whose text is new or differs from what is stored: the last turn is
-        # often first seen without its answer, so compare text, not identifiers.
-        stored = self.store.stored_documents(
-            "conversations", [turn["identifier"] for turn in turns]
-        )
-
-        for turn in turns:
-            text = turn["text"]
-            if not text or not text.strip():
-                continue
-            if len(text) > MAX_EMBED_CHARS:
-                text = text[:MAX_EMBED_CHARS]
-            if stored.get(turn["identifier"]) == text:
-                continue
-            identifiers.append(turn["identifier"])
-            documents.append(text)
-            metadatas.append(turn["metadata"])
-
-        total = len(documents)
-        batches = (total + EMBED_BATCH_SIZE - 1) // EMBED_BATCH_SIZE
-        if batches > BATCH_LOG_INTERVAL:
-            logger.info("Embedding %d turns in %d batches for %s", total, batches, path.name)
-        t_start = time.monotonic()
-        for bi, i in enumerate(range(0, total, EMBED_BATCH_SIZE)):
-            t0 = time.monotonic()
-            self.store.upsert_batch(
-                collection_name="conversations",
-                identifiers=identifiers[i:i + EMBED_BATCH_SIZE],
-                documents=documents[i:i + EMBED_BATCH_SIZE],
-                metadatas=metadatas[i:i + EMBED_BATCH_SIZE],
-            )
-            self._heartbeat()
-            dt = time.monotonic() - t0
-            if dt > 30:
-                # A single embed batch shouldn't take 30s. Log the offender so
-                # we can spot pathological turns before the watchdog fires.
-                sizes = [len(d) for d in documents[i:i + EMBED_BATCH_SIZE]]
-                logger.warning(
-                    "Slow batch %d/%d in %s: %.1fs, char sizes=%s",
-                    bi + 1, batches, path.name, dt, sizes,
-                )
-            if batches > BATCH_LOG_INTERVAL and (bi + 1) % BATCH_LOG_INTERVAL == 0:
-                elapsed = time.monotonic() - t_start
-                logger.info(
-                    "Progress %s: batch %d/%d (%.0f%%) elapsed=%.1fs",
-                    path.name, bi + 1, batches, 100.0 * (bi + 1) / batches, elapsed,
-                )
+        index_conversation(self.store, path, heartbeat=self._heartbeat)
 
     def _process_wiki_page(self, path: Path) -> None:
         """Index a single wiki markdown page into the wiki collection.

@@ -196,6 +196,22 @@ class FtsIndex:
             logger.exception("FTS delete failed for %s", file_path)
             return 0
 
+    def delete_ids(self, doc_ids: list[str]) -> int:
+        """Remove rows by doc_id. Returns rows removed."""
+        if not self.enabled or not doc_ids:
+            return 0
+        removed = 0
+        try:
+            with self._conn() as conn:
+                for start in range(0, len(doc_ids), 500):
+                    chunk = doc_ids[start:start + 500]
+                    marks = ",".join("?" * len(chunk))
+                    cur = conn.execute(f"DELETE FROM chunks WHERE doc_id IN ({marks})", chunk)
+                    removed += cur.rowcount or 0
+        except sqlite3.OperationalError:
+            logger.exception("FTS delete by id failed")
+        return removed
+
     def clear(self) -> None:
         if not self.enabled:
             return

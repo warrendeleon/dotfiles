@@ -602,6 +602,26 @@ class Store:
         except Exception:
             logger.exception("FTS delete failed for %s (vector delete kept)", file_path)
 
+    def delete_stale(self, collection_name: str, file_path: str, keep_identifiers: list[str]) -> int:
+        """Delete this file's rows whose identifiers are not in keep_identifiers.
+
+        Only rows whose file_path metadata is exactly `file_path` are considered,
+        in both legs, so rows from any other file, including a transcript that no
+        longer exists on disk, are never touched. Returns rows removed.
+        """
+        keep = {_doc_id(collection_name, ident) for ident in keep_identifiers}
+        col = self.collection(collection_name)
+        stored = col.get(where={"file_path": file_path}, include=[])["ids"]
+        stale = [doc_id for doc_id in stored if doc_id not in keep]
+        for start in range(0, len(stale), 500):
+            col.delete(ids=stale[start:start + 500])
+        if stale:
+            try:
+                self._fts.delete_ids(stale)
+            except Exception:
+                logger.exception("FTS delete failed for stale rows of %s (vector delete kept)", file_path)
+        return len(stale)
+
     def clear_collection(self, collection_name: str) -> None:
         """Drop and recreate a single collection. Used for a clean full reindex.
 
