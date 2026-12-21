@@ -396,15 +396,25 @@ class Indexer:
         """
         from .parsers.markdown import parse_wiki_page
 
+        wiki_root = Path(os.environ.get("RAG_WIKI_ROOT") or (Path.home() / ".wiki"))
         if not path.exists():
             # A page the sweep replaced or removed: drop its chunks from both
-            # search legs, or the old text stays searchable.
+            # search legs, or the old text stays searchable. Only when the page
+            # is truly gone: with the wiki folder or the page's own folder
+            # missing (a move, a sync, a checkout rewriting files) the page may
+            # come back, so fail the job and let the queue retry it.
+            if not (wiki_root.is_dir() and os.access(wiki_root, os.R_OK | os.X_OK)):
+                raise RuntimeError(f"wiki folder {wiki_root} is missing or unreadable; not removing {path.name}")
+            if not path.parent.is_dir():
+                raise RuntimeError(f"folder of {path.name} is missing; not removing it from the index")
+            if wiki_root not in path.parents:
+                logger.warning("Wiki page %s is outside %s; skipping", path, wiki_root)
+                return
             self.store.delete_page("wiki", str(path))
             self._heartbeat()
             logger.info("Removed deleted wiki page from the index: %s", path.name)
             return
 
-        wiki_root = Path(os.environ.get("RAG_WIKI_ROOT") or (Path.home() / ".wiki"))
         try:
             chunks = parse_wiki_page(path, wiki_root)
         except ValueError:
