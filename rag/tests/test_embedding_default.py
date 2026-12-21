@@ -404,3 +404,31 @@ def test_a_missing_collection_with_nothing_to_finish_it_from_is_refused(tmp_path
         migrate_embedding(client, CountingOther(), log=lambda *_: None)
 
     assert _rows(client) == before
+
+
+def test_the_documented_drop_previous_command_deletes_the_old_collections(tmp_path: Path) -> None:
+    from scripts.rebuild_index import migrate_embedding
+
+    client = _built(tmp_path / ".rag" / "chromadb")
+    migrate_embedding(client, OtherEmbed(), log=lambda *_: None)
+    del client
+    rag_root = Path(__file__).resolve().parent.parent
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+
+    def run():
+        return subprocess.run(
+            [sys.executable, "-m", "scripts.rebuild_index", "drop-previous"],
+            cwd=rag_root, env=env, capture_output=True, text=True, timeout=120,
+        )
+
+    first, second = run(), run()
+
+    assert first.returncode == 0, first.stderr
+    assert "conversations_previous_embedding" in first.stdout and "wiki_previous_embedding" in first.stdout
+    assert second.returncode == 0 and "Nothing to delete" in second.stdout
+    import chromadb
+
+    names = {c.name for c in chromadb.PersistentClient(
+        path=str(tmp_path / ".rag" / "chromadb"), settings=chromadb.Settings(anonymized_telemetry=False),
+    ).list_collections()}
+    assert names == {"conversations", "wiki"}

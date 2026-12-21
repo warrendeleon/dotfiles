@@ -105,7 +105,7 @@ Override by setting `embedding_model` in `~/.rag/config.yaml`. A bare name such 
 
 ### Rebuilding the index
 
-Stop the indexer first (`launchctl unload ~/Library/LaunchAgents/com.dotfiles.rag-indexer.plist`) and start it again afterwards. Run the commands from the rag directory with the `~/.rag/venv` Python. Each is safe to interrupt and rerun.
+Stop the indexer first (`launchctl unload ~/Library/LaunchAgents/com.dotfiles.rag-indexer.plist`) and start it again afterwards. Run the commands from the rag directory with the `~/.rag/venv` Python. Both rebuild commands can be stopped at any point and run again with the same command; what the rerun does is described with each.
 
 After a change of embedding model or backend, the store refuses to open and the error says so, because vectors from different models cannot be mixed. Re-embed every stored row with the configured model:
 
@@ -113,7 +113,17 @@ After a change of embedding model or backend, the store refuses to open and the 
 python -m scripts.rebuild_index embedding
 ```
 
-It copies each stored document and its metadata into new collections, swaps them in, and keeps the old ones as `conversations_previous_embedding` and `wiki_previous_embedding`. It works from the stored text, so turns whose transcript has since been deleted are kept. The keyword index holds only text and needs nothing. Delete the `*_previous_embedding` collections once search looks right.
+It copies each stored document and its metadata into new collections, swaps them in, and keeps the old ones as `conversations_previous_embedding` and `wiki_previous_embedding`. It works from the stored text, so turns whose transcript has since been deleted are kept. The keyword index holds only text and needs nothing.
+
+If the run stops, run the same command again. Rows already copied are not embedded again, a swap left half done is finished, and no row is lost. Until the migration finishes the store refuses to open, so `search` returns `Search failed: ...` naming the unfinished migration, never a partial index. A rerun after it has finished does nothing.
+
+Once search looks right, delete the old collections:
+
+```bash
+python -m scripts.rebuild_index drop-previous
+```
+
+The rows stay in the migrated collections; only the old vectors go, and with them the way back to the previous model. It refuses while a migration is unfinished. A later change of model needs it first: `embedding` refuses to start while a `*_previous_embedding` collection exists, and says so.
 
 After a parser change, or to replace turns written by an older parser, rebuild the turns from the transcripts that exist:
 
@@ -121,7 +131,15 @@ After a parser change, or to replace turns written by an older parser, rebuild t
 python -m scripts.rebuild_index conversations
 ```
 
-It parses every transcript on disk, embeds all of its turns, and deletes only that transcript's rows that the parser no longer produces. Rows of a transcript that is no longer on disk are left alone. An interrupted run resumes where it stopped; add `--restart` to begin a new pass.
+It parses every transcript on disk and embeds all of its turns. Then it deletes, in both indexes, that transcript's rows under ids the parser no longer produces. Rows are matched to the transcript by their `file_path`. Rows stored without `file_path` (an earlier bulk re-embed dropped it) are matched by session id and exact turn id instead, but only when no other transcript on disk has the same file name, as copied subagent transcripts often do. The rebuild keeps:
+
+- the rows of a transcript that is no longer on disk, when no transcript on disk has its file name;
+- rows without `file_path` whose file name is shared by several transcripts on disk;
+- the rows of a transcript that now parses to no turns.
+
+Turn ids come from the file name alone, so a deleted transcript with the same file name as one on disk shares its ids. The rebuild overwrites the turns they have in common and, among rows stored without `file_path`, deletes the rest.
+
+If the run stops, run it again. Each finished transcript is recorded in `~/.rag/rebuild-conversations.progress` and skipped, and the transcript in progress is rebuilt from the start; until then it can hold some new turns beside its old rows. Add `--restart` to begin a new pass, or `--limit N` to stop after N transcripts.
 
 To drop wiki chunks for pages that no longer exist and re-embed the rest from the pages on disk, run `python -m scripts.index_wiki` (the store has to open first, so do the embedding step before it after a model change).
 
