@@ -160,3 +160,21 @@ def test_copies_started_with_two_models_offer_only_a_way_out_that_can_be_followe
     assert "python -m scripts.rebuild_index discard-unfinished" in message
     assert "back to that model" not in message and "set embedding_model" not in message  # no single model fits both
     assert _rows(client) == before
+
+
+def test_the_refusal_stops_offering_discard_once_the_swap_has_begun(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts.rebuild_index import MigrationRefused, migrate_embedding
+
+    client = _built(tmp_path / "chroma")
+    _interrupt_at_rename(monkeypatch, 2)  # the swap to model-b has begun
+    with pytest.raises(KeyboardInterrupt):
+        migrate_embedding(client, Model("model-b"), log=lambda *_: None)
+    monkeypatch.undo()
+
+    with pytest.raises(MigrationRefused) as err:
+        migrate_embedding(client, FakeEmbed(), log=lambda *_: None)
+
+    message = str(err.value)
+    assert "The swap has already begun" in message
+    assert "discard-unfinished" not in message
+    assert "python -m scripts.rebuild_index embedding" in message

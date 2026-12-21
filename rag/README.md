@@ -105,9 +105,17 @@ Override by setting `embedding_model` in `~/.rag/config.yaml`. A bare name such 
 
 ### Rebuilding the index
 
-Stop the indexer first (`launchctl unload ~/Library/LaunchAgents/com.dotfiles.rag-indexer.plist`) and start it again afterwards. Run the commands from the rag directory with the `~/.rag/venv` Python. Both rebuild commands can be stopped at any point and run again with the same command; what the rerun does is described with each.
+Stop the indexer first (`launchctl unload ~/Library/LaunchAgents/com.dotfiles.rag-indexer.plist`) and start it again afterwards. Run the commands from the rag directory with the `~/.rag/venv` Python. Both rebuild commands can be stopped at any point and run again with the same command; what the rerun does is described with each. Run one rebuild command at a time: nothing stops two from running together, and the second can fail with an error saying that a collection does not exist.
 
-After a change of embedding model or backend, the store refuses to open and the error names both models, because vectors from different models cannot be mixed. The store can only check what a collection records about its embedding: the function and, for Ollama and sentence-transformers, the model. A collection that records no model (an older store) cannot be checked, so it opens whatever model is configured. Keep `embedding_model` unchanged for such a store; running the command below on it re-embeds every row each time, until the collection has been migrated once. Re-embed every stored row with the configured model:
+After a change of embedding model or backend, the store refuses to open and the error names both models, because vectors from different models cannot be mixed. The store can only check what a collection records about its embedding: the function and, for Ollama and sentence-transformers, the model. The configured string must equal the recorded one exactly: `mxbai-embed-large` and `mxbai-embed-large:latest`, or two spellings that differ in capital letters, count as different models and are refused. Setting `embedding_model` to the recorded spelling clears that refusal without a re-embed.
+
+A collection that records no model (an older store) cannot be checked, so it opens whatever model is configured, and no model check protects it until its first migration. Keep `embedding_model` unchanged for such a store. To see which collections record a model, run this from the rag directory; it prints each collection's recorded model, or `None` for one that records nothing:
+
+```bash
+python -c 'from src.store import DEFAULT_DB_PATH, recorded_model; import chromadb; c = chromadb.PersistentClient(path=str(DEFAULT_DB_PATH)); print({n: recorded_model(c.get_collection(n, embedding_function=None)) for n in ("conversations", "wiki")})'
+```
+
+Running the command below on a store that has no `*_previous_embedding` collection re-embeds every row once; the new collections record the model and are checked from then on. Re-embed every stored row with the configured model:
 
 ```bash
 python -m scripts.rebuild_index embedding
@@ -125,13 +133,13 @@ python -m scripts.rebuild_index drop-previous
 
 The rows stay in the migrated collections; only the old vectors go, and with them the way back to the previous model. It refuses while a migration is unfinished. A later change of model, including to another model of the same backend, needs it first: `embedding` refuses to start while a `*_previous_embedding` collection exists, and says so.
 
-A copy that was stopped must be finished with the model it started with. If the configured model is not that one, `embedding` refuses before changing anything. It names each leftover `*_migrating` collection and the model it was started with, and says the original rows are intact. Set `embedding_model` back and run `embedding` again to finish the copy, or abandon it:
+A copy that was stopped must be finished with the model it started with. If the configured model is not that one, `embedding` refuses before changing anything. It names each leftover `*_migrating` collection and the model it was started with, and says the original rows are intact. Set `embedding_model` back and run `embedding` again to finish the copy, or abandon it. If the leftover copies were started with different models, no single model finishes them all, so only abandoning applies:
 
 ```bash
 python -m scripts.rebuild_index discard-unfinished
 ```
 
-It deletes only the `*_migrating` collections and never runs by itself; the original collections are not touched, and a new `embedding` run then starts again with the configured model. It refuses once the swap has begun, because from then a copy holds rows the live collection does not; finish that with `embedding` and the model it started with.
+It deletes only the `*_migrating` collections and never runs by itself; the original collections are not touched, and a new `embedding` run then starts again with the configured model. It refuses once the swap has begun, because from then a copy holds rows the live collection does not; finish that with `embedding` and the model it started with. It also refuses, and deletes nothing, when a `*_migrating` copy has no original collection: the copy may hold the only remaining rows, so restore the original from a backup first.
 
 After a parser change, or to replace turns written by an older parser, rebuild the turns from the transcripts that exist:
 

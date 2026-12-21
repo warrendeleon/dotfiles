@@ -59,3 +59,34 @@ def test_readme_promises_the_search_error_the_tools_give() -> None:
     readme = (RAG_ROOT / "README.md").read_text(encoding="utf-8")
     assert "Search failed" in readme and "ollama pull" in readme
     assert "answer with an error that names the model to pull" not in readme
+
+
+def _rebuilding_section() -> str:
+    readme = (RAG_ROOT / "README.md").read_text(encoding="utf-8")
+    return readme.split("### Rebuilding the index", 1)[1].split("\n## ", 1)[0]
+
+
+def test_readme_says_how_often_embedding_re_embeds_a_store_with_no_recorded_model() -> None:
+    section = _rebuilding_section()
+    assert "re-embeds every row each time" not in section
+    assert "re-embeds every row once" in section
+
+
+def test_readme_says_no_check_protects_a_store_that_records_no_model_and_how_to_see_it() -> None:
+    section = _rebuilding_section()
+    assert "no model check protects it until its first migration" in section
+    command = re.search(r"python -c '([^']*recorded_model[^']*)'", section)
+    assert command, "the README gives no command that shows which model each collection records"
+    assert "DEFAULT_DB_PATH" in command.group(1)
+
+
+def test_readme_says_the_configured_model_must_match_the_recorded_one_exactly() -> None:
+    section = _rebuilding_section()
+    assert "`mxbai-embed-large:latest`" in section and "capital letters" in section
+    assert "rebuild command at a time" in section
+
+
+def test_readme_names_what_discard_unfinished_refuses_besides_a_begun_swap() -> None:
+    section = _rebuilding_section()
+    assert "no original collection" in section
+    assert "different models" in section
