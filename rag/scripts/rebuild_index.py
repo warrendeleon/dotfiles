@@ -31,11 +31,15 @@ The keyword index holds only text, so it needs no rebuild.
 
 A later model change is refused while <name>_previous_embedding exists. Once
 the migrated store has been checked, drop-previous deletes those collections.
+A copy started with another model than the configured one is never resumed:
+the command refuses and names it. discard-unfinished deletes that copy, and
+only before the swap has begun; the live collections are not touched.
 
 Usage:
     python -m scripts.rebuild_index conversations [--restart] [--limit N]
     python -m scripts.rebuild_index embedding
     python -m scripts.rebuild_index drop-previous
+    python -m scripts.rebuild_index discard-unfinished
 """
 
 from __future__ import annotations
@@ -107,6 +111,7 @@ class MigrationRefused(RuntimeError):
 
 DROP_COMMAND = "python -m scripts.rebuild_index drop-previous"
 MIGRATE_COMMAND = "python -m scripts.rebuild_index embedding"
+DISCARD_COMMAND = "python -m scripts.rebuild_index discard-unfinished"
 
 
 def _states(client) -> dict[str, tuple[bool, bool, bool]]:
@@ -118,6 +123,13 @@ def _states(client) -> dict[str, tuple[bool, bool, bool]]:
         if any(state):
             states[name] = state
     return states
+
+
+def _mid_swap(states: dict[str, tuple[bool, bool, bool]]) -> bool:
+    """True once a run has begun swapping collections in and has not finished."""
+    swapping = any(state == (True, False, True) for state in states.values()) and any(
+        state == (True, True, False) for state in states.values())
+    return swapping or any(previous and not live for live, _migrating, previous in states.values())
 
 
 def _read(client, name: str):
@@ -177,15 +189,23 @@ def migrate_embedding(client, embedding_fn, *, batch: int = 64, log=print) -> di
                 f"The {name} collection is missing, and there is no {name}_migrating and "
                 f"{name}_previous_embedding pair to finish it from. Nothing was changed."
             )
-    for name, (_live, migrating, _previous) in states.items():
-        if migrating and not _built_with(client, f"{name}_migrating", embedding_fn):
-            started_with = _recorded(client, f"{name}_migrating")
-            raise MigrationRefused(
-                f"{name}_migrating was started with {started_with}, but the configured embedding is "
-                f"{_describe(embedding_fn)}. Its rows would mix vectors from two models, so nothing was changed. "
-                f"Set embedding_model in ~/.rag/config.yaml back to the model the copy started with, then run "
-                f"`{MIGRATE_COMMAND}` again to finish it."
+    leftovers = [name for name, state in states.items() if state[1] and not _built_with(client, f"{name}_migrating", embedding_fn)]
+    if leftovers:
+        details = "; ".join(f"{name}_migrating was started with {_recorded(client, f'{name}_migrating')}" for name in leftovers)
+        way_out = (
+            f"Either set embedding_model in ~/.rag/config.yaml back to that model and run `{MIGRATE_COMMAND}` to "
+            f"finish the copy, or run `{DISCARD_COMMAND}` to delete the copy and then `{MIGRATE_COMMAND}` to start "
+            f"again with the configured model."
+        )
+        if _mid_swap(states):
+            way_out = (
+                f"The swap has already begun, so the copy cannot be discarded: set embedding_model in "
+                f"~/.rag/config.yaml back to that model and run `{MIGRATE_COMMAND}` to finish it."
             )
+        raise MigrationRefused(
+            f"{details}, but the configured embedding is {_describe(embedding_fn)}, and a copy must not mix vectors "
+            f"from two models. Nothing was changed, and the original rows are intact. {way_out}"
+        )
     finished = [name for name, state in states.items() if state == (True, False, True)]
     pending = [name for name in states if name not in finished]
     if finished and not pending and all(_built_with(client, name, embedding_fn) for name in finished):
@@ -234,21 +254,41 @@ def drop_previous(client, *, log=print) -> dict[str, int]:
     Returns the rows each deleted collection held. Raises MigrationRefused,
     before deleting anything, while any migration is unfinished.
     """
-    states = _states(client)
-    swapping = any(state == (True, False, True) for state in states.values()) and any(
-        state == (True, True, False) for state in states.values())
-    if swapping or any(previous and not live for live, _migrating, previous in states.values()):
+    if _mid_swap(_states(client)):
         raise MigrationRefused(
             f"The embedding migration is unfinished, so nothing was deleted. Run `{MIGRATE_COMMAND}` to "
             f"finish it first."
         )
     dropped: dict[str, int] = {}
-    for name, (_live, _migrating, previous) in states.items():
+    for name, (_live, _migrating, previous) in _states(client).items():
         if previous:
             old = f"{name}_previous_embedding"
             dropped[old] = _read(client, old).count()
             client.delete_collection(name=old)
             log(f"deleted {old} ({dropped[old]} rows)")
+    return dropped
+
+
+def discard_unfinished(client, *, log=print) -> dict[str, int]:
+    """Delete the <name>_migrating copies of an embedding migration that was stopped and abandoned.
+
+    Returns the rows each deleted copy held. The live collections are not touched. Raises
+    MigrationRefused, before deleting anything, once the swap has begun: from then on a copy
+    holds rows the live collections do not.
+    """
+    states = _states(client)
+    if _mid_swap(states):
+        raise MigrationRefused(
+            f"The swap of the new collections has begun, so nothing was deleted. Run `{MIGRATE_COMMAND}` to "
+            f"finish it."
+        )
+    dropped: dict[str, int] = {}
+    for name, (_live, migrating, _previous) in states.items():
+        if migrating:
+            copy = f"{name}_migrating"
+            dropped[copy] = _read(client, copy).count()
+            client.delete_collection(name=copy)
+            log(f"deleted {copy} ({dropped[copy]} rows)")
     return dropped
 
 
@@ -260,6 +300,7 @@ def main() -> None:
     conv.add_argument("--limit", type=int, help="rebuild at most N transcripts, then stop")
     sub.add_parser("embedding", help="re-embed every stored row with the configured model")
     sub.add_parser("drop-previous", help="delete the <name>_previous_embedding collections of a finished migration")
+    sub.add_parser("discard-unfinished", help="delete the <name>_migrating copy of an abandoned embedding migration")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
@@ -282,6 +323,9 @@ def main() -> None:
                 print(f"re-embedded {counts}. Old collections kept as <name>_previous_embedding.")
             else:
                 print("Nothing to do: the store is already embedded with the configured model.")
+        elif args.command == "discard-unfinished":
+            dropped = discard_unfinished(client, log=lambda line: logger.info(line))
+            print(f"deleted {dropped}." if dropped else "Nothing to delete: no <name>_migrating collection.")
         else:
             dropped = drop_previous(client, log=lambda line: logger.info(line))
             print(f"deleted {dropped}." if dropped else "Nothing to delete: no <name>_previous_embedding collection.")
