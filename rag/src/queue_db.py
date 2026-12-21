@@ -223,6 +223,18 @@ class JobQueue:
                 (file_hash, job_id),
             )
 
+    def release(self, job_id: int) -> None:
+        """Return a claimed job that was never started to 'pending'.
+
+        Gives back the attempt dequeue() counted, since nothing ran.
+        """
+        with self._conn() as conn:
+            conn.execute(
+                """UPDATE jobs SET status = 'pending', attempts = MAX(attempts - 1, 0)
+                   WHERE id = ? AND status = 'processing'""",
+                (job_id,),
+            )
+
     def fail(self, job_id: int, error: str) -> None:
         """Mark a job as failed with exponential backoff retry."""
         now = time.time()

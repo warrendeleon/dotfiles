@@ -450,10 +450,14 @@ class Indexer:
                 self._idle_unloaded = False
 
             self._last_job_time = time.monotonic()
-            for job in jobs:
-                if not self._running:
-                    break
-                if self._should_pause() or self._session_active() or self._speech_active():
+            for position, job in enumerate(jobs):
+                if not self._running or (
+                    self._should_pause() or self._session_active() or self._speech_active()
+                ):
+                    # Claimed but not started: hand the rest back so they are not
+                    # left in 'processing' until the next restart.
+                    for unstarted in jobs[position:]:
+                        self.queue.release(unstarted.id)
                     break
                 self.process_job(job)
                 gc.collect()
