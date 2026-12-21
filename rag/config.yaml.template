@@ -7,10 +7,13 @@ watch_paths:
   - ~/Developer
   - ~/.claude/projects
 
-# Embedding model. Set to "auto" to pick based on system RAM:
-#   32GB+: qwen3-embedding:8b
-#   8-31GB: mxbai-embed-large
-# Or set a specific model name to override.
+# Embedding model, served by Ollama (run `ollama pull <model>` first).
+# "auto" picks one for this machine, as setup.sh does:
+#   Apple Silicon with 32GB or more: qwen3-embedding:8b
+#   anything else:                   mxbai-embed-large
+# Or set a specific Ollama model name to override. A HuggingFace path such as
+# Qwen/Qwen3-Embedding-8B selects the optional sentence-transformers backend,
+# which needs `pip install -e '.[local]'` in the rag directory.
 embedding_model: auto
 
 # Model for the session summariser (the resume-loop digests written to the
@@ -18,14 +21,6 @@ embedding_model: auto
 # Default: haiku (cheap, fast, fine for the small five-field digest). The
 # one-off backfill overrides this to sonnet on the command line.
 # summary_model: haiku
-
-# Ollama model for summarising content (conversations, code, docs).
-# Needs good comprehension and concise output. Default: qwen3.5:27b
-# summarise_model: qwen3.5:27b
-
-# Ollama model for extracting topic tags.
-# Lightweight model is fine for structured output. Default: qwen3:4b
-# tag_model: gemma3:4b
 
 # Data paths (created automatically at defaults shown below)
 # db_path: ~/.rag/chromadb

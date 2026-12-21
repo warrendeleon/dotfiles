@@ -41,7 +41,6 @@ Runtime state lives in `~/.rag/`, not in the repo:
 ├── sync/            rsync state + manifests for multi-machine sync.
 ├── logs/            stdout/stderr from the launchd jobs.
 ├── machine-id       Hostname tag for sync.
-├── tags.txt         Topic tags accumulated across runs.
 ├── venv/            Python 3.13 virtualenv (chromadb won't build on 3.14+).
 └── start-server.sh  Wrapper Claude Code's MCP config calls.
 ```
@@ -61,7 +60,7 @@ indexer worker (rag-indexer launchd job)
         ↓
 parsers/jsonl.py                              (extract turns, chunk)
         ↓
-embeddings via sentence-transformers/Ollama
+embeddings via Ollama (or sentence-transformers, optional)
         ↓
 ChromaDB collection "conversations"
         ↓
@@ -76,27 +75,35 @@ Registered in `~/.claude.json` under `mcpServers.rag`, served by `src/server.py`
 
 | Tool | Purpose |
 |---|---|
-| `search(query, n_results=10)` | Semantic search across indexed conversations. |
-| `get_context(topic, n_results=5)` | Lighter version of search for quick topic context. |
+| `search(query, n_results=10)` | Hybrid keyword and semantic search over the wiki and past conversations. Returns a compact index: source, snippet, id and token cost per hit. |
+| `get_chunks(ids)` | Full text of the hits named by their ids from a `search`. |
+| `get_context(topic, n_results=5)` | Full text of the top few hits for a topic, in one call. |
 | `log_action(description, files_affected?)` | Append to the audit log. Claude calls this proactively after meaningful work. |
 | `index_file(path)` | Manually enqueue a JSONL (debugging / one-offs). |
 | `get_indexing_status()` | Queue depth + idle/working state. |
-| `get_failed_jobs(limit=20)` | Jobs that errored, with stack info. |
+| `get_failed_jobs(limit=20)` | Jobs that errored, with the error type and message. |
 | `get_audit_log(since?, limit=20)` | Read back what was logged. |
 
-All seven are surfaced to Claude via the global `CLAUDE.md` so it knows when to reach for them.
+All eight are surfaced to Claude via the global `CLAUDE.md` so it knows when to reach for them.
 
 ## Embedding model selection
 
-`store.py:_detect_embedding_model()` picks automatically when `embedding_model: auto` is set:
+Embeddings come from [Ollama](https://ollama.com) by default. `store.py:_detect_embedding_model()` picks the model when `embedding_model` is `auto` or unset, using the same rule as `setup.sh`:
 
 | Hardware | Model |
 |---|---|
-| Apple Silicon, ≥32GB RAM | `Qwen/Qwen3-Embedding-4B` via sentence-transformers + MPS |
-| Apple Silicon, <32GB | `mixedbread-ai/mxbai-embed-large-v1` via sentence-transformers + MPS |
-| Linux / CPU | `mixedbread-ai/mxbai-embed-large-v1` on CPU |
+| Apple Silicon, 32GB RAM or more | `qwen3-embedding:8b` |
+| Anything else | `mxbai-embed-large` |
 
-Override by setting `embedding_model` explicitly in `~/.rag/config.yaml`. This laptop currently overrides to `Qwen/Qwen3-Embedding-8B` on MPS to dodge an Ollama 0.21 Metal bug on M5 Max. See `~/.wiki/personal/ollama-m5-max-metal-incompatibility.md`.
+Ollama must be running and the model pulled (`ollama pull qwen3-embedding:8b`). If it is not, the search tools answer with an error that names the model to pull.
+
+Override by setting `embedding_model` in `~/.rag/config.yaml`. A bare name such as `qwen3-embedding:8b` is an Ollama model. A HuggingFace path such as `Qwen/Qwen3-Embedding-8B` (anything containing `/`) selects the optional sentence-transformers backend, which needs extra packages:
+
+```bash
+~/.rag/venv/bin/pip install -e '.[local]'   # from the rag directory: torch and sentence-transformers
+```
+
+Models differ in vector size, so rebuild the collections after switching: `python -m scripts.index_wiki` for the wiki, and a re-index of the transcripts for conversations.
 
 ## Power throttling
 
@@ -114,7 +121,7 @@ The worker also pauses below 15% battery and resumes above 20%.
 1. Creates `~/.rag/`, copies `config.yaml.template` → `~/.rag/config.yaml` if missing.
 2. Builds a Python 3.13 venv at `~/.rag/venv` (pinned because chromadb won't build on 3.14+).
 3. `pip install -r requirements.txt` and `pip install -e .` for the rag package.
-4. Auto-detects the embedding model and prefetches it (Ollama pull or HF download).
+4. Auto-detects the embedding model and pulls it with Ollama.
 5. Installs all three launchd plists, substituting `__HOME__` with the real home path.
 6. Writes `~/.rag/start-server.sh` (Claude Code MCP `cwd` is unreliable, so the wrapper does `cd` itself).
 7. Registers the MCP server in `~/.claude.json`.
@@ -180,7 +187,7 @@ A foreign-files manifest at `~/.rag/sync/foreign-files.txt` tracks which JSONLs 
 ## Gotchas
 
 - chromadb fails to build on Python 3.14+. The venv pins 3.13 deliberately.
-- Ollama 0.21 has a Metal shader bug on M5 Max that segfaults on embed calls. The local override uses sentence-transformers + MPS to bypass the shader path entirely. Revert to `embedding_model: auto` once Ollama fixes it.
+- Ollama has to be running before the first search or index job. Start it with `brew services start ollama`.
 - fswatch must be installed (`brew install fswatch`); the watcher subprocess will exit immediately otherwise.
 - The MCP server is registered as a stdio server. Claude Code spawns it, so do not run a long-lived `src.server` process yourself.
-- `~/.claude/projects/-Users-warrendeleon-Developer-dotfiles-rag` is excluded from both watcher and sync to avoid self-indexing loops when working in this directory.
+- Projects whose directory name ends in `-dotfiles-rag` or contains `summariser-workdir` are excluded from the watcher and from `index_file`, and the `-dotfiles-rag` one from sync, to avoid self-indexing loops.
