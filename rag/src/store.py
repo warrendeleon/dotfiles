@@ -323,6 +323,38 @@ def default_embedding_function() -> EmbeddingFunction:
     return OllamaEmbeddingFunction(model=model_name)
 
 
+def recorded_model(collection) -> str | None:
+    """The model a collection records for its embedding function, or None when it records none.
+
+    chromadb compares embedding functions by name alone, and every Ollama model
+    has the same name, so the model has to be read and compared separately.
+    """
+    try:
+        persisted = collection.configuration["embedding_function"]
+        model = persisted.get_config().get("model") if persisted is not None else None
+    except Exception:  # nothing recorded, or a function this install cannot rebuild
+        return None
+    return model if isinstance(model, str) else None
+
+
+def configured_model(embedding_fn) -> str | None:
+    """The model `embedding_fn` is configured with, or None for a function with no model setting."""
+    try:
+        model = embedding_fn.get_config().get("model")
+    except Exception:
+        return None
+    return model if isinstance(model, str) else None
+
+
+def model_changed(collection, embedding_fn) -> bool:
+    """True when the collection records a model and `embedding_fn` is set to another one.
+
+    A collection that records no model cannot be checked, so it counts as unchanged.
+    """
+    recorded, configured = recorded_model(collection), configured_model(embedding_fn)
+    return recorded is not None and configured is not None and recorded != configured
+
+
 class Store:
     """Thin wrapper around ChromaDB with typed collections."""
 
@@ -349,20 +381,28 @@ class Store:
 
         self._refuse_during_migration()
         for name in COLLECTIONS:
-            try:
-                self._collections[name] = self._client.get_or_create_collection(
-                    name=name,
-                    embedding_function=self._embed_fn,
-                    metadata={"hnsw:space": "cosine"},
-                )
-            except ValueError as e:
-                if "embedding function" not in str(e).lower():
-                    raise
-                raise RuntimeError(self._conflict_message(name, e)) from e
+            self._collections[name] = self._open_collection(name)
 
         # Keyword mirror lives beside the vector DB. Best-effort: a failure here
         # never blocks a vector upsert, and search falls back to vectors alone.
         self._fts = FtsIndex(db_path.parent / "fts.db")
+
+    def _open_collection(self, name: str) -> chromadb.Collection:
+        """Open `name`, refusing a store built with another embedding function or another model of it."""
+        assert self._client is not None
+        try:
+            collection = self._client.get_or_create_collection(
+                name=name,
+                embedding_function=self._embed_fn,
+                metadata={"hnsw:space": "cosine"},
+            )
+        except ValueError as e:
+            if "embedding function" not in str(e).lower():
+                raise
+            raise RuntimeError(self._conflict_message(name, e)) from e
+        if model_changed(collection, self._embed_fn):
+            raise RuntimeError(self._conflict_message(name))
+        return collection
 
     def _refuse_during_migration(self) -> None:
         """Raise while `rebuild_index embedding` is unfinished, before any collection is created.
@@ -380,7 +420,7 @@ class Store:
                     f"directory. It resumes where it stopped."
                 )
 
-    def _conflict_message(self, collection_name: str, error: ValueError) -> str:
+    def _conflict_message(self, collection_name: str, error: ValueError | None = None) -> str:
         """Say which model the store was built with, which is configured, and how to fix it."""
         built_with = "an unknown embedding"
         try:
@@ -388,7 +428,7 @@ class Store:
             config = persisted.get_config()
             built_with = f"{persisted.name()} ({config.get('model', 'model not recorded')})"
         except Exception:
-            found = re.search(r"persisted: (\S+)", str(error))
+            found = re.search(r"persisted: (\S+)", str(error)) if error is not None else None
             if found:
                 built_with = found.group(1)
         configured = f"{self._embed_fn.name()} ({getattr(self._embed_fn, 'model', None) or getattr(self._embed_fn, 'model_name', 'unknown model')})"
@@ -410,11 +450,7 @@ class Store:
         )
         self._refuse_during_migration()
         for name in COLLECTIONS:
-            self._collections[name] = self._client.get_or_create_collection(
-                name=name,
-                embedding_function=self._embed_fn,
-                metadata={"hnsw:space": "cosine"},
-            )
+            self._collections[name] = self._open_collection(name)
         logger.info("ChromaDB client reloaded")
 
     def _release_client(self) -> None:

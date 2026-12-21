@@ -49,7 +49,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.indexer import index_conversation
-from src.store import COLLECTIONS, DEFAULT_DB_PATH, Store, default_embedding_function
+from src.store import (
+    COLLECTIONS, DEFAULT_DB_PATH, Store, configured_model, default_embedding_function, model_changed, recorded_model,
+)
 from src.watcher import EXCLUDED_PROJECT_SUFFIXES
 
 logger = logging.getLogger(__name__)
@@ -126,13 +128,28 @@ def _read(client, name: str):
 
 
 def _built_with(client, name: str, embedding_fn) -> bool:
+    """True when the collection was embedded by this function and, where it records one, this model."""
     try:
-        client.get_collection(name, embedding_function=embedding_fn)
+        collection = client.get_collection(name, embedding_function=embedding_fn)
     except ValueError as e:
         if "embedding function" in str(e).lower():
             return False
         raise
-    return True
+    return not model_changed(collection, embedding_fn)
+
+
+def _describe(embedding_fn) -> str:
+    return f"{embedding_fn.name()} ({configured_model(embedding_fn) or 'model not recorded'})"
+
+
+def _recorded(client, name: str) -> str:
+    """Name and model a collection was built with, as text."""
+    collection = _read(client, name)
+    try:
+        persisted = collection.configuration["embedding_function"]
+        return f"{persisted.name()} ({recorded_model(collection) or 'model not recorded'})"
+    except Exception:
+        return "an unknown embedding"
 
 
 def migrate_embedding(client, embedding_fn, *, batch: int = 64, log=print) -> dict[str, int]:
@@ -159,6 +176,15 @@ def migrate_embedding(client, embedding_fn, *, batch: int = 64, log=print) -> di
             raise MigrationRefused(
                 f"The {name} collection is missing, and there is no {name}_migrating and "
                 f"{name}_previous_embedding pair to finish it from. Nothing was changed."
+            )
+    for name, (_live, migrating, _previous) in states.items():
+        if migrating and not _built_with(client, f"{name}_migrating", embedding_fn):
+            started_with = _recorded(client, f"{name}_migrating")
+            raise MigrationRefused(
+                f"{name}_migrating was started with {started_with}, but the configured embedding is "
+                f"{_describe(embedding_fn)}. Its rows would mix vectors from two models, so nothing was changed. "
+                f"Set embedding_model in ~/.rag/config.yaml back to the model the copy started with, then run "
+                f"`{MIGRATE_COMMAND}` again to finish it."
             )
     finished = [name for name, state in states.items() if state == (True, False, True)]
     pending = [name for name in states if name not in finished]
