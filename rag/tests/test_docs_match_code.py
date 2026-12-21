@@ -50,7 +50,7 @@ def test_documented_rebuild_subcommands_exist() -> None:
     readme = (RAG_ROOT / "README.md").read_text(encoding="utf-8")
     script = (RAG_ROOT / "scripts" / "rebuild_index.py").read_text(encoding="utf-8")
     subcommands = set(re.findall(r"python -m scripts\.rebuild_index ([\w-]+)", readme))
-    assert subcommands == {"conversations", "embedding", "drop-previous"}
+    assert subcommands == {"conversations", "embedding", "drop-previous", "discard-unfinished"}
     for name in subcommands:
         assert f'add_parser("{name}"' in script, f"rebuild_index has no {name} subcommand"
 

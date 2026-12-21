@@ -107,7 +107,7 @@ Override by setting `embedding_model` in `~/.rag/config.yaml`. A bare name such 
 
 Stop the indexer first (`launchctl unload ~/Library/LaunchAgents/com.dotfiles.rag-indexer.plist`) and start it again afterwards. Run the commands from the rag directory with the `~/.rag/venv` Python. Both rebuild commands can be stopped at any point and run again with the same command; what the rerun does is described with each.
 
-After a change of embedding model or backend, the store refuses to open and the error says so, because vectors from different models cannot be mixed. Re-embed every stored row with the configured model:
+After a change of embedding model or backend, the store refuses to open and the error names both models, because vectors from different models cannot be mixed. The store can only check what a collection records about its embedding: the function and, for Ollama and sentence-transformers, the model. A collection that records no model (an older store) cannot be checked, so it opens whatever model is configured. Keep `embedding_model` unchanged for such a store; running the command below on it re-embeds every row each time, until the collection has been migrated once. Re-embed every stored row with the configured model:
 
 ```bash
 python -m scripts.rebuild_index embedding
@@ -115,7 +115,7 @@ python -m scripts.rebuild_index embedding
 
 It copies each stored document and its metadata into new collections, swaps them in, and keeps the old ones as `conversations_previous_embedding` and `wiki_previous_embedding`. It works from the stored text, so turns whose transcript has since been deleted are kept. The keyword index holds only text and needs nothing.
 
-If the run stops, run the same command again. Rows already copied are not embedded again, a swap left half done is finished, and no row is lost. Until the migration finishes the store refuses to open, so `search` returns `Search failed: ...` naming the unfinished migration, never a partial index. A rerun after it has finished does nothing.
+If the run stops, run the same command again. Rows already copied are not embedded again, a swap left half done is finished, and no row is lost. Until the migration finishes the store refuses to open, so `search` returns `Search failed: ...` naming the unfinished migration, never a partial index. A rerun after it has finished does nothing, unless the configured model has changed since: then it refuses, as described below.
 
 Once search looks right, delete the old collections:
 
@@ -123,7 +123,15 @@ Once search looks right, delete the old collections:
 python -m scripts.rebuild_index drop-previous
 ```
 
-The rows stay in the migrated collections; only the old vectors go, and with them the way back to the previous model. It refuses while a migration is unfinished. A later change of model needs it first: `embedding` refuses to start while a `*_previous_embedding` collection exists, and says so.
+The rows stay in the migrated collections; only the old vectors go, and with them the way back to the previous model. It refuses while a migration is unfinished. A later change of model, including to another model of the same backend, needs it first: `embedding` refuses to start while a `*_previous_embedding` collection exists, and says so.
+
+A copy that was stopped must be finished with the model it started with. If the configured model is not that one, `embedding` refuses before changing anything. It names each leftover `*_migrating` collection and the model it was started with, and says the original rows are intact. Set `embedding_model` back and run `embedding` again to finish the copy, or abandon it:
+
+```bash
+python -m scripts.rebuild_index discard-unfinished
+```
+
+It deletes only the `*_migrating` collections and never runs by itself; the original collections are not touched, and a new `embedding` run then starts again with the configured model. It refuses once the swap has begun, because from then a copy holds rows the live collection does not; finish that with `embedding` and the model it started with.
 
 After a parser change, or to replace turns written by an older parser, rebuild the turns from the transcripts that exist:
 
