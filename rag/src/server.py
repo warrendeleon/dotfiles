@@ -327,7 +327,7 @@ def get_indexing_status() -> str:
         logger.exception("Failed to read job queue stats")
         return "Job queue unavailable."
     if not counts:
-        return "Queue is empty. No jobs have been submitted."
+        return "Queue is empty. No pending, processing, completed or failed jobs on record."
 
     pending = counts.get("pending", 0)
     processing = counts.get("processing", 0)

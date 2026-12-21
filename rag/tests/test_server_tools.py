@@ -114,6 +114,29 @@ def test_index_file_refuses_a_neutral_symlink_to_an_excluded_transcript(
     assert server.index_file(str(fine_link)).startswith("Queued")  # a link to an ordinary transcript still works
 
 
+def test_status_does_not_claim_that_no_jobs_were_submitted_after_pruning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transcript = tmp_path / ".claude" / "projects" / "-home-user-app" / "s.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text("{}\n")
+    queue = JobQueue(db_path=tmp_path / "q.db")
+    monkeypatch.setattr(server, "_queue", queue)
+    job_id = queue.enqueue(str(transcript), "conversation", priority=10)
+    (job,) = queue.dequeue()
+    queue.complete(job.id, job.file_hash)
+    with queue._conn() as conn:  # older than the indexer's 24-hour cleanup cut-off
+        conn.execute("UPDATE jobs SET created_at = created_at - ?", (25 * 3600,))
+    assert queue.clear_completed(older_than_hours=24) == 1
+
+    out = server.get_indexing_status()
+
+    assert job_id
+    assert out.startswith("Queue is empty.")
+    assert "No pending, processing, completed or failed jobs on record." in out
+    assert "No jobs have been submitted" not in out
+
+
 # --- the embedder is unreachable ----------------------------------------------
 
 @pytest.fixture
