@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.queue_db import JobQueue, JobType
+from src.watcher import is_excluded_project
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,8 @@ def _enqueue_conversations(queue: JobQueue, recent_days: int | None = None) -> i
 
     file_mtimes: list[tuple[Path, float]] = []
     for path in CONVERSATION_DIR.rglob("*.jsonl"):
+        if is_excluded_project(path):
+            continue
         try:
             mtime = path.stat().st_mtime
             file_mtimes.append((path, mtime))

@@ -23,6 +23,27 @@ EXCLUDED_PROJECT_SUFFIXES = [
     "summariser-workdir",
 ]
 
+
+def is_excluded_project(path: str | Path) -> bool:
+    """True if the path lies inside an excluded project.
+
+    Every entry point that indexes or queues transcripts asks this one question.
+    The excluded names are matched as substrings of the whole path, ignoring
+    case (macOS volumes do), on the path as given and on its resolved target.
+    That covers a path in other capitals, a link to an excluded file and a link
+    to an excluded parent folder. A folder that merely contains an excluded name
+    counts as excluded. A hard link or a copy looks like any other file by path
+    and is not caught.
+    """
+    given = str(path)
+    try:
+        resolved = str(Path(path).resolve())
+    except (OSError, RuntimeError):  # unreadable or looping link: judge the path as given
+        resolved = given
+    texts = (given.casefold(), resolved.casefold())
+    return any(suffix.casefold() in text for suffix in EXCLUDED_PROJECT_SUFFIXES for text in texts)
+
+
 class Watcher:
     """Watch for new/changed conversation JSONLs and enqueue indexing jobs."""
 
@@ -56,9 +77,8 @@ class Watcher:
         if not str(path.resolve()).startswith(str(CLAUDE_PROJECTS_DIR)):
             return
 
-        for suffix in EXCLUDED_PROJECT_SUFFIXES:
-            if suffix in str(path):
-                return
+        if is_excluded_project(path):
+            return
 
         job_id = self.queue.enqueue(
             str(path), JobType.CONVERSATION.value, priority=10,

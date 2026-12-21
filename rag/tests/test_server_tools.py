@@ -87,6 +87,33 @@ def test_index_file_still_queues_an_ordinary_project(tmp_path: Path, monkeypatch
     assert server.index_file(str(transcript)).startswith("Queued")
 
 
+@pytest.mark.parametrize("suffix", EXCLUDED_PROJECT_SUFFIXES)
+def test_index_file_refuses_a_neutral_symlink_to_an_excluded_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    root = tmp_path / ".claude"
+    excluded = root / "projects" / f"-home-user-{suffix}" / "s.jsonl"
+    excluded.parent.mkdir(parents=True)
+    excluded.write_text("{}\n")
+    ordinary = root / "projects" / "-home-user-app" / "s.jsonl"
+    ordinary.parent.mkdir(parents=True)
+    ordinary.write_text("{}\n")
+    link = root / "projects" / "-home-user-notes" / "note.jsonl"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(excluded)
+    fine_link = root / "projects" / "-home-user-notes" / "fine.jsonl"
+    fine_link.symlink_to(ordinary)
+    queue = JobQueue(db_path=tmp_path / "q.db")
+    monkeypatch.setattr(server, "_ALLOWED_ROOTS", (root.resolve(),))
+    monkeypatch.setattr(server, "_queue", queue)
+
+    out = server.index_file(str(link))
+
+    assert not out.startswith("Queued")
+    assert queue.stats() == {}
+    assert server.index_file(str(fine_link)).startswith("Queued")  # a link to an ordinary transcript still works
+
+
 # --- the embedder is unreachable ----------------------------------------------
 
 @pytest.fixture

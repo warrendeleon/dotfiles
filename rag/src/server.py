@@ -11,7 +11,7 @@ from mcp.server.fastmcp import FastMCP
 
 from .store import Store
 from .queue_db import JobQueue, JobType
-from .watcher import EXCLUDED_PROJECT_SUFFIXES
+from .watcher import is_excluded_project
 from .audit import AuditLog
 
 logger = logging.getLogger(__name__)
@@ -284,9 +284,8 @@ def index_file(path: str) -> str:
         return "Path is outside allowed directories."
 
     # Refuse what the watcher refuses: these projects hold the pipeline's own transcripts.
-    for suffix in EXCLUDED_PROJECT_SUFFIXES:
-        if suffix in str(file_path):
-            return f"Files in the {suffix.strip('-')} project are excluded (pipeline artifacts)."
+    if is_excluded_project(file_path):
+        return "Path is inside an excluded project (pipeline artifacts)."
 
     if file_path.is_symlink():
         resolved = file_path.resolve()

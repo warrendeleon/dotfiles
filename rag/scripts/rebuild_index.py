@@ -56,7 +56,7 @@ from src.indexer import index_conversation
 from src.store import (
     COLLECTIONS, DEFAULT_DB_PATH, Store, configured_model, default_embedding_function, model_changed, recorded_model,
 )
-from src.watcher import EXCLUDED_PROJECT_SUFFIXES
+from src.watcher import is_excluded_project
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +67,7 @@ PROGRESS_PATH = Path.home() / ".rag" / "rebuild-conversations.progress"
 def _transcripts(projects_dir: Path) -> list[Path]:
     return sorted(
         path for path in projects_dir.rglob("*.jsonl")
-        if not any(suffix in str(path) for suffix in EXCLUDED_PROJECT_SUFFIXES)
+        if not is_excluded_project(path)
     )
 
 

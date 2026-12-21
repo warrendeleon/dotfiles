@@ -44,7 +44,7 @@ from .summariser import (
     slugify,
 )
 from .summary_ledger import SummaryLedger
-from .watcher import CLAUDE_PROJECTS_DIR, EXCLUDED_PROJECT_SUFFIXES
+from .watcher import CLAUDE_PROJECTS_DIR, is_excluded_project
 
 logger = logging.getLogger(__name__)
 
@@ -220,8 +220,7 @@ def iter_transcripts(projects_dir: Path | None = None) -> Iterator[Path]:
     if not projects_dir.exists():
         return
     for path in projects_dir.glob("*/*.jsonl"):
-        full = str(path)
-        if any(suffix in full for suffix in EXCLUDED_PROJECT_SUFFIXES):
+        if is_excluded_project(path):
             continue
         yield path
 

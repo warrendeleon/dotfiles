@@ -42,7 +42,7 @@ from .summariser import (
 )
 from .summarise_sweep import (
     CLAUDE_PROJECTS_DIR,
-    EXCLUDED_PROJECT_SUFFIXES,
+    is_excluded_project,
     _write_page,
     detect_domain,
     wiki_session_ids,
@@ -80,7 +80,7 @@ def is_real_session(sid: str, project: str) -> bool:
         return False
     # The summariser's own claude -p transcripts and the dotfiles-rag dev dir
     # are junk, same as the live sweep excludes.
-    if any(suffix in project for suffix in EXCLUDED_PROJECT_SUFFIXES):
+    if is_excluded_project(Path("/") / project):  # a project name, anchored so the working folder is not judged
         return False
     return True
 
