@@ -12,6 +12,7 @@ import chromadb
 import yaml
 from chromadb.api.types import EmbeddingFunction, Documents, Embeddings
 from chromadb.api.shared_system_client import SharedSystemClient
+from chromadb.utils.embedding_functions import register_embedding_function
 
 from .fts import FtsIndex, rrf_fuse
 
@@ -137,6 +138,10 @@ def _require_torch() -> Any:
     return torch
 
 
+# chromadb rebuilds the embedding function a collection records only for registered classes, and
+# registers a class only when a collection is created with it. Registered here, a process that merely
+# opens an existing store can still read which model built it.
+@register_embedding_function
 class SentenceTransformersEmbeddingFunction(EmbeddingFunction[Documents]):
     """Embed text via a local sentence-transformers model.
 
@@ -221,6 +226,7 @@ class SentenceTransformersEmbeddingFunction(EmbeddingFunction[Documents]):
         return result
 
 
+@register_embedding_function
 class OllamaEmbeddingFunction(EmbeddingFunction[Documents]):
     """Embed text via a local Ollama instance."""
 
