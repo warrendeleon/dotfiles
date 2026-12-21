@@ -24,12 +24,18 @@ from the one it was built with. This copies every stored document and its
 metadata, ids unchanged, into new collections embedded with the configured
 model, then swaps them in and keeps the old ones as <name>_previous_embedding.
 It reads the stored text, not the transcripts, so turns whose transcript is
-gone are kept. Rerun after an interruption: rows already copied are skipped.
+gone are kept. Rerun after an interruption at any point: rows already copied
+are skipped, and a swap left half done is finished. While a migration is
+unfinished the store refuses to open. A rerun after it finished does nothing.
 The keyword index holds only text, so it needs no rebuild.
+
+A later model change is refused while <name>_previous_embedding exists. Once
+the migrated store has been checked, drop-previous deletes those collections.
 
 Usage:
     python -m scripts.rebuild_index conversations [--restart] [--limit N]
     python -m scripts.rebuild_index embedding
+    python -m scripts.rebuild_index drop-previous
 """
 
 from __future__ import annotations
@@ -93,18 +99,83 @@ def rebuild_conversations(
     return counts
 
 
+class MigrationRefused(RuntimeError):
+    """The store is in a state the command will not change. The message says what to run."""
+
+
+DROP_COMMAND = "python -m scripts.rebuild_index drop-previous"
+MIGRATE_COMMAND = "python -m scripts.rebuild_index embedding"
+
+
+def _states(client) -> dict[str, tuple[bool, bool, bool]]:
+    """(live, migrating, previous) collection present, for each collection in any form."""
+    present = {c.name for c in client.list_collections()}
+    states = {}
+    for name in COLLECTIONS:
+        state = (name in present, f"{name}_migrating" in present, f"{name}_previous_embedding" in present)
+        if any(state):
+            states[name] = state
+    return states
+
+
+def _read(client, name: str):
+    try:
+        return client.get_collection(name)
+    except Exception:  # the stored embedding function cannot be rebuilt here: read rows without it
+        return client.get_collection(name, embedding_function=None)
+
+
+def _built_with(client, name: str, embedding_fn) -> bool:
+    try:
+        client.get_collection(name, embedding_function=embedding_fn)
+    except ValueError as e:
+        if "embedding function" in str(e).lower():
+            return False
+        raise
+    return True
+
+
 def migrate_embedding(client, embedding_fn, *, batch: int = 64, log=print) -> dict[str, int]:
     """Copy every row into collections embedded by `embedding_fn`, then swap them in.
 
-    Returns rows copied per collection. The old collections are renamed, not
-    deleted, and only after every copy is complete.
+    Returns the rows in each collection swapped in by this run, or {} when an
+    earlier run already finished. The old collections are renamed, not deleted,
+    and only after every copy is complete. A run interrupted anywhere resumes:
+    copied rows are not embedded again, and a half-done swap is finished. Raises
+    MigrationRefused, before changing anything, while <name>_previous_embedding
+    exists from a finished migration and the configured model differs again.
     """
-    names = [name for name in COLLECTIONS if name in {c.name for c in client.list_collections()}]
-    for name in names:
-        try:
-            old = client.get_collection(name)
-        except Exception:  # the stored embedding function cannot be rebuilt here: read rows without it
-            old = client.get_collection(name, embedding_function=None)
+    # Per collection: (live, migrating, previous). A run copies every collection
+    # (T,F,F -> T,T,F), then swaps each in turn (-> F,T,T -> T,F,T), so a
+    # finished collection only ever sits beside one still copying or swapping.
+    states = _states(client)
+    for name, (live, migrating, previous) in states.items():
+        if live and migrating and previous:
+            raise MigrationRefused(
+                f"{name}_previous_embedding is left from an earlier migration and {name}_migrating exists. "
+                f"Run `{DROP_COMMAND}`, then `{MIGRATE_COMMAND}` again to finish the new copy."
+            )
+        if not live and not (migrating and previous):
+            raise MigrationRefused(
+                f"The {name} collection is missing, and there is no {name}_migrating and "
+                f"{name}_previous_embedding pair to finish it from. Nothing was changed."
+            )
+    finished = [name for name, state in states.items() if state == (True, False, True)]
+    pending = [name for name in states if name not in finished]
+    if finished and not pending and all(_built_with(client, name, embedding_fn) for name in finished):
+        log("The migration already finished; nothing to do.")
+        return {}
+    if finished and (not pending or any(states[name] == (True, False, False) for name in pending)):
+        names = ", ".join(f"{name}_previous_embedding" for name in finished)
+        raise MigrationRefused(
+            f"{names} already exist from an earlier migration, so another one cannot keep the current "
+            f"collections. Check that search works, then run `{DROP_COMMAND}` to delete them, and run "
+            f"`{MIGRATE_COMMAND}` again."
+        )
+
+    for name in pending:
+        live, _migrating, _previous = states[name]
+        old = _read(client, name if live else f"{name}_previous_embedding")
         new = client.get_or_create_collection(
             name=f"{name}_migrating", embedding_function=embedding_fn, metadata={"hnsw:space": "cosine"},
         )
@@ -123,11 +194,36 @@ def migrate_embedding(client, embedding_fn, *, batch: int = 64, log=print) -> di
         if new.count() != total:
             raise RuntimeError(f"{name}: copied {new.count()} of {total} rows, not swapping")
     counts: dict[str, int] = {}
-    for name in names:
+    for name in pending:
         counts[name] = client.get_collection(f"{name}_migrating").count()
-        client.get_collection(name).modify(name=f"{name}_previous_embedding")
+        if states[name][0]:
+            client.get_collection(name).modify(name=f"{name}_previous_embedding")
         client.get_collection(f"{name}_migrating").modify(name=name)
     return counts
+
+
+def drop_previous(client, *, log=print) -> dict[str, int]:
+    """Delete the <name>_previous_embedding collections of a finished migration.
+
+    Returns the rows each deleted collection held. Raises MigrationRefused,
+    before deleting anything, while any migration is unfinished.
+    """
+    states = _states(client)
+    swapping = any(state == (True, False, True) for state in states.values()) and any(
+        state == (True, True, False) for state in states.values())
+    if swapping or any(previous and not live for live, _migrating, previous in states.values()):
+        raise MigrationRefused(
+            f"The embedding migration is unfinished, so nothing was deleted. Run `{MIGRATE_COMMAND}` to "
+            f"finish it first."
+        )
+    dropped: dict[str, int] = {}
+    for name, (_live, _migrating, previous) in states.items():
+        if previous:
+            old = f"{name}_previous_embedding"
+            dropped[old] = _read(client, old).count()
+            client.delete_collection(name=old)
+            log(f"deleted {old} ({dropped[old]} rows)")
+    return dropped
 
 
 def main() -> None:
@@ -137,6 +233,7 @@ def main() -> None:
     conv.add_argument("--restart", action="store_true", help="ignore the progress file and start a new pass")
     conv.add_argument("--limit", type=int, help="rebuild at most N transcripts, then stop")
     sub.add_parser("embedding", help="re-embed every stored row with the configured model")
+    sub.add_parser("drop-previous", help="delete the <name>_previous_embedding collections of a finished migration")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
@@ -146,14 +243,24 @@ def main() -> None:
             f"rebuilt {counts['rebuilt']} transcripts ({counts['turns']} turns embedded), "
             f"skipped {counts['skipped']} already done. Rerun to resume; --restart for a new pass."
         )
-    elif args.command == "embedding":
-        import chromadb
+        return
+    import chromadb
 
-        client = chromadb.PersistentClient(
-            path=str(DEFAULT_DB_PATH), settings=chromadb.Settings(anonymized_telemetry=False),
-        )
-        counts = migrate_embedding(client, default_embedding_function(), log=lambda line: logger.info(line))
-        print(f"re-embedded {counts}. Old collections kept as <name>_previous_embedding.")
+    client = chromadb.PersistentClient(
+        path=str(DEFAULT_DB_PATH), settings=chromadb.Settings(anonymized_telemetry=False),
+    )
+    try:
+        if args.command == "embedding":
+            counts = migrate_embedding(client, default_embedding_function(), log=lambda line: logger.info(line))
+            if counts:
+                print(f"re-embedded {counts}. Old collections kept as <name>_previous_embedding.")
+            else:
+                print("Nothing to do: the store is already embedded with the configured model.")
+        else:
+            dropped = drop_previous(client, log=lambda line: logger.info(line))
+            print(f"deleted {dropped}." if dropped else "Nothing to delete: no <name>_previous_embedding collection.")
+    except MigrationRefused as e:
+        sys.exit(str(e))
 
 
 if __name__ == "__main__":

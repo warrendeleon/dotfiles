@@ -347,6 +347,7 @@ class Store:
         self.vector_error: str | None = None
         self._collections: dict[str, chromadb.Collection] = {}
 
+        self._refuse_during_migration()
         for name in COLLECTIONS:
             try:
                 self._collections[name] = self._client.get_or_create_collection(
@@ -362,6 +363,22 @@ class Store:
         # Keyword mirror lives beside the vector DB. Best-effort: a failure here
         # never blocks a vector upsert, and search falls back to vectors alone.
         self._fts = FtsIndex(db_path.parent / "fts.db")
+
+    def _refuse_during_migration(self) -> None:
+        """Raise while `rebuild_index embedding` is unfinished, before any collection is created.
+
+        Mid-swap a collection is missing, and get_or_create would replace it
+        with an empty one: search would then silently lose that collection.
+        """
+        assert self._client is not None
+        present = {c.name for c in self._client.list_collections()}
+        for name in COLLECTIONS:
+            if f"{name}_migrating" in present or (name not in present and f"{name}_previous_embedding" in present):
+                raise RuntimeError(
+                    f"An embedding migration of the {name} collection is unfinished. Finish it before using the "
+                    f"store: stop the indexer, then run `python -m scripts.rebuild_index embedding` from the rag "
+                    f"directory. It resumes where it stopped."
+                )
 
     def _conflict_message(self, collection_name: str, error: ValueError) -> str:
         """Say which model the store was built with, which is configured, and how to fix it."""
@@ -391,6 +408,7 @@ class Store:
             path=str(self._db_path),
             settings=chromadb.Settings(anonymized_telemetry=False),
         )
+        self._refuse_during_migration()
         for name in COLLECTIONS:
             self._collections[name] = self._client.get_or_create_collection(
                 name=name,
