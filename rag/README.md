@@ -95,7 +95,7 @@ Embeddings come from [Ollama](https://ollama.com) by default. `store.py:_detect_
 | Apple Silicon, 32GB RAM or more | `qwen3-embedding:8b` |
 | Anything else | `mxbai-embed-large` |
 
-Ollama must be running and the model pulled (`ollama pull qwen3-embedding:8b`). If it is not, the search tools answer with an error that names the model to pull.
+Ollama must be running and the model pulled (`ollama pull qwen3-embedding:8b`). If it is not, `search` and `get_context` return `Search failed: ...` with the cause, which names the model and the `ollama pull` command. When keyword matches exist, they are returned under a note that semantic search is unavailable.
 
 Override by setting `embedding_model` in `~/.rag/config.yaml`. A bare name such as `qwen3-embedding:8b` is an Ollama model. A HuggingFace path such as `Qwen/Qwen3-Embedding-8B` (anything containing `/`) selects the optional sentence-transformers backend, which needs extra packages:
 
@@ -103,7 +103,27 @@ Override by setting `embedding_model` in `~/.rag/config.yaml`. A bare name such 
 ~/.rag/venv/bin/pip install -e '.[local]'   # from the rag directory: torch and sentence-transformers
 ```
 
-Models differ in vector size, so rebuild the collections after switching: `python -m scripts.index_wiki` for the wiki, and a re-index of the transcripts for conversations.
+### Rebuilding the index
+
+Stop the indexer first (`launchctl unload ~/Library/LaunchAgents/com.dotfiles.rag-indexer.plist`) and start it again afterwards. Run the commands from the rag directory with the `~/.rag/venv` Python. Each is safe to interrupt and rerun.
+
+After a change of embedding model or backend, the store refuses to open and the error says so, because vectors from different models cannot be mixed. Re-embed every stored row with the configured model:
+
+```bash
+python -m scripts.rebuild_index embedding
+```
+
+It copies each stored document and its metadata into new collections, swaps them in, and keeps the old ones as `conversations_previous_embedding` and `wiki_previous_embedding`. It works from the stored text, so turns whose transcript has since been deleted are kept. The keyword index holds only text and needs nothing. Delete the `*_previous_embedding` collections once search looks right.
+
+After a parser change, or to replace turns written by an older parser, rebuild the turns from the transcripts that exist:
+
+```bash
+python -m scripts.rebuild_index conversations
+```
+
+It parses every transcript on disk, embeds all of its turns, and deletes only that transcript's rows that the parser no longer produces. Rows of a transcript that is no longer on disk are left alone. An interrupted run resumes where it stopped; add `--restart` to begin a new pass.
+
+To drop wiki chunks for pages that no longer exist and re-embed the rest from the pages on disk, run `python -m scripts.index_wiki` (the store has to open first, so do the embedding step before it after a model change).
 
 ## Power throttling
 

@@ -36,3 +36,26 @@ def test_template_has_no_unused_settings() -> None:
     sources = "".join(p.read_text(encoding="utf-8") for p in (RAG_ROOT / "src").rglob("*.py"))
     for key in re.findall(r"^#?\s*([a-z_]+):", template, flags=re.MULTILINE):
         assert key in sources or key in {"watch_paths", "db_path", "queue_path", "audit_path"}, key
+
+
+def test_documented_script_commands_exist() -> None:
+    readme = (RAG_ROOT / "README.md").read_text(encoding="utf-8")
+    modules = set(re.findall(r"python -m scripts\.(\w+)", readme))
+    assert "rebuild_index" in modules and "index_wiki" in modules
+    for module in modules:
+        assert (RAG_ROOT / "scripts" / f"{module}.py").is_file(), f"README names scripts.{module}, which does not exist"
+
+
+def test_documented_rebuild_subcommands_exist() -> None:
+    readme = (RAG_ROOT / "README.md").read_text(encoding="utf-8")
+    script = (RAG_ROOT / "scripts" / "rebuild_index.py").read_text(encoding="utf-8")
+    subcommands = set(re.findall(r"python -m scripts\.rebuild_index (\w+)", readme))
+    assert subcommands == {"conversations", "embedding"}
+    for name in subcommands:
+        assert f'add_parser("{name}"' in script, f"rebuild_index has no {name} subcommand"
+
+
+def test_readme_promises_the_search_error_the_tools_give() -> None:
+    readme = (RAG_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "Search failed" in readme and "ollama pull" in readme
+    assert "answer with an error that names the model to pull" not in readme
