@@ -191,7 +191,9 @@ def migrate_embedding(client, embedding_fn, *, batch: int = 64, log=print) -> di
             )
     leftovers = [name for name, state in states.items() if state[1] and not _built_with(client, f"{name}_migrating", embedding_fn)]
     if leftovers:
-        started_with = {name: _recorded(client, f"{name}_migrating") for name in leftovers}
+        # Every copy counts, including one built with the configured model: if the others differ,
+        # setting the model back to either would be refused by the other.
+        started_with = {name: _recorded(client, f"{name}_migrating") for name, state in states.items() if state[1]}
         details = "; ".join(f"{name}_migrating was started with {model}" for name, model in started_with.items())
         way_out = (
             f"Either set embedding_model in ~/.rag/config.yaml back to that model and run `{MIGRATE_COMMAND}` to "

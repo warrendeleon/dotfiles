@@ -162,6 +162,26 @@ def test_copies_started_with_two_models_offer_only_a_way_out_that_can_be_followe
     assert _rows(client) == before
 
 
+def test_copies_from_two_models_offer_no_set_back_when_the_configured_model_matches_one(tmp_path: Path) -> None:
+    from scripts.rebuild_index import MigrationRefused, migrate_embedding
+
+    client = _built(tmp_path / "chroma")
+    for name, model in (("conversations_migrating", "model-b"), ("wiki_migrating", "model-c")):
+        copy = client.get_or_create_collection(name, embedding_function=Model(model), metadata={"hnsw:space": "cosine"})
+        copy.add(ids=["x"], documents=["x"])
+    before = _rows(client)
+
+    with pytest.raises(MigrationRefused) as err:
+        migrate_embedding(client, Model("model-b"), log=lambda *_: None)  # matches the conversations copy only
+
+    message = str(err.value)
+    assert "conversations_migrating was started with same-backend (model-b)" in message
+    assert "wiki_migrating was started with same-backend (model-c)" in message
+    assert "python -m scripts.rebuild_index discard-unfinished" in message
+    assert "back to that model" not in message and "set embedding_model" not in message  # either choice loops
+    assert _rows(client) == before
+
+
 def test_the_refusal_stops_offering_discard_once_the_swap_has_begun(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from scripts.rebuild_index import MigrationRefused, migrate_embedding
 
