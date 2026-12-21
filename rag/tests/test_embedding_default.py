@@ -12,6 +12,7 @@ import pytest
 
 import src.store as store
 from src.store import OllamaEmbeddingFunction, SentenceTransformersEmbeddingFunction, Store
+from tests.conftest import FakeEmbed
 
 
 class _Response(io.BytesIO):
@@ -94,3 +95,103 @@ def test_ollama_failure_says_how_to_fix_it(monkeypatch: pytest.MonkeyPatch) -> N
     message = str(err.value)
     assert "ollama pull qwen3-embedding:8b" in message
     assert "ollama" in message.lower()
+
+
+# --- an existing store built with another embedding ---------------------------
+
+class OtherEmbed(FakeEmbed):
+    """A second embedding function: another name, another vector size."""
+
+    def __call__(self, input):  # noqa: A002 - chromadb's parameter name
+        return [[0.5] * 4 for _ in input]
+
+    @staticmethod
+    def name() -> str:
+        return "other-embed"
+
+    @staticmethod
+    def build_from_config(config: dict) -> "OtherEmbed":
+        return OtherEmbed()
+
+
+def test_store_built_with_another_embedding_explains_the_conflict(tmp_path: Path) -> None:
+    old = Store(
+        db_path=tmp_path / "chroma",
+        embedding_fn=SentenceTransformersEmbeddingFunction(model="org/old-model", device="cpu"),
+    )
+    del old
+
+    with pytest.raises(RuntimeError) as err:
+        Store(db_path=tmp_path / "chroma", embedding_fn=OllamaEmbeddingFunction(model="new-model:1b"))
+
+    message = str(err.value)
+    assert "org/old-model" in message  # the model the store was built with
+    assert "new-model:1b" in message  # the configured model
+    assert "rag-sentence-transformers" in message
+    assert "python -m scripts.rebuild_index embedding" in message
+    assert "conversations" in message
+
+
+def test_unrelated_value_errors_are_not_rewritten(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import chromadb
+
+    def broken(self, *args, **kwargs):
+        raise ValueError("something else entirely")
+
+    monkeypatch.setattr(chromadb.api.client.Client, "get_or_create_collection", broken)
+    with pytest.raises(ValueError, match="something else entirely"):
+        Store(db_path=tmp_path / "chroma", embedding_fn=OtherEmbed())
+
+
+def test_embedding_migration_re_embeds_every_stored_row_and_the_store_reopens(tmp_path: Path) -> None:
+    from scripts.rebuild_index import migrate_embedding
+    import chromadb
+
+    db = tmp_path / "chroma"
+    old = Store(db_path=db, embedding_fn=FakeEmbed())
+    for number in (1, 2):  # rows of a transcript that is gone: the only copy
+        old.upsert("conversations", f"gone:turn:{number}", f"stored text {number}",
+                   {"file_path": "/gone.jsonl", "turn_number": number})
+    old.upsert("wiki", "page:0", "wiki chunk", {"file_path": "/wiki/p.md"})
+    del old
+
+    client = chromadb.PersistentClient(path=str(db), settings=chromadb.Settings(anonymized_telemetry=False))
+    counts = migrate_embedding(client, OtherEmbed(), log=lambda *_: None)
+
+    assert counts == {"conversations": 2, "wiki": 1}
+    reopened = Store(db_path=db, embedding_fn=OtherEmbed())
+    docs = reopened.collection("conversations").get(include=["documents", "metadatas"])
+    assert sorted(docs["documents"]) == ["stored text 1", "stored text 2"]
+    assert {m["file_path"] for m in docs["metadatas"]} == {"/gone.jsonl"}
+    assert reopened.collection("conversations").query(query_texts=["x"], n_results=1)["ids"][0]
+    assert {c.name for c in client.list_collections()} == {
+        "conversations", "wiki", "conversations_previous_embedding", "wiki_previous_embedding"}
+
+
+def test_embedding_migration_resumes_and_keeps_the_old_collection_until_it_finishes(tmp_path: Path) -> None:
+    from scripts.rebuild_index import migrate_embedding
+    import chromadb
+
+    db = tmp_path / "chroma"
+    old = Store(db_path=db, embedding_fn=FakeEmbed())
+    for number in range(5):
+        old.upsert("conversations", f"s:turn:{number}", f"text {number}", {"file_path": "/s.jsonl"})
+    del old
+    client = chromadb.PersistentClient(path=str(db), settings=chromadb.Settings(anonymized_telemetry=False))
+
+    class FailsOnFourth(OtherEmbed):
+        calls = 0
+
+        def __call__(self, input):  # noqa: A002
+            FailsOnFourth.calls += len(input)
+            if FailsOnFourth.calls > 3:
+                raise RuntimeError("Ollama is down")
+            return super().__call__(input)
+
+    with pytest.raises(RuntimeError):
+        migrate_embedding(client, FailsOnFourth(), batch=1, log=lambda *_: None)
+    assert client.get_collection("conversations").count() == 5  # untouched so far
+
+    migrate_embedding(client, OtherEmbed(), batch=1, log=lambda *_: None)
+
+    assert Store(db_path=db, embedding_fn=OtherEmbed()).collection("conversations").count() == 5

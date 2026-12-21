@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -311,6 +312,17 @@ def _doc_id(collection_name: str, identifier: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:24]
 
 
+def default_embedding_function() -> EmbeddingFunction:
+    """The embedding function config.yaml selects (Ollama unless a HuggingFace path is set)."""
+    model_name = _load_embedding_model()
+    # Bare names (e.g. "qwen3-embedding:8b") use Ollama, the default.
+    # HuggingFace paths (e.g. "Qwen/Qwen3-Embedding-8B") use the optional
+    # sentence-transformers backend.
+    if "/" in model_name:
+        return SentenceTransformersEmbeddingFunction(model=model_name, device=_load_embedding_device())
+    return OllamaEmbeddingFunction(model=model_name)
+
+
 class Store:
     """Thin wrapper around ChromaDB with typed collections."""
 
@@ -329,28 +341,45 @@ class Store:
             settings=chromadb.Settings(anonymized_telemetry=False),
         )
         if embedding_fn is None:
-            model_name = _load_embedding_model()
-            # Bare names (e.g. "qwen3-embedding:8b") use Ollama, the default.
-            # HuggingFace paths (e.g. "Qwen/Qwen3-Embedding-8B") use the optional
-            # sentence-transformers backend.
-            if "/" in model_name:
-                device = _load_embedding_device()
-                embedding_fn = SentenceTransformersEmbeddingFunction(model=model_name, device=device)
-            else:
-                embedding_fn = OllamaEmbeddingFunction(model=model_name)
+            embedding_fn = default_embedding_function()
         self._embed_fn = embedding_fn
         self._collections: dict[str, chromadb.Collection] = {}
 
         for name in COLLECTIONS:
-            self._collections[name] = self._client.get_or_create_collection(
-                name=name,
-                embedding_function=self._embed_fn,
-                metadata={"hnsw:space": "cosine"},
-            )
+            try:
+                self._collections[name] = self._client.get_or_create_collection(
+                    name=name,
+                    embedding_function=self._embed_fn,
+                    metadata={"hnsw:space": "cosine"},
+                )
+            except ValueError as e:
+                if "embedding function" not in str(e).lower():
+                    raise
+                raise RuntimeError(self._conflict_message(name, e)) from e
 
         # Keyword mirror lives beside the vector DB. Best-effort: a failure here
         # never blocks a vector upsert, and search falls back to vectors alone.
         self._fts = FtsIndex(db_path.parent / "fts.db")
+
+    def _conflict_message(self, collection_name: str, error: ValueError) -> str:
+        """Say which model the store was built with, which is configured, and how to fix it."""
+        built_with = "an unknown embedding"
+        try:
+            persisted = self._client.get_collection(collection_name).configuration["embedding_function"]
+            config = persisted.get_config()
+            built_with = f"{persisted.name()} ({config.get('model', 'model not recorded')})"
+        except Exception:
+            found = re.search(r"persisted: (\S+)", str(error))
+            if found:
+                built_with = found.group(1)
+        configured = f"{self._embed_fn.name()} ({getattr(self._embed_fn, 'model', None) or getattr(self._embed_fn, 'model_name', 'unknown model')})"
+        return (
+            f"The {collection_name} collection was built with {built_with}, but the configured embedding is "
+            f"{configured}. Vectors from different models cannot be mixed. Either set embedding_model in "
+            f"~/.rag/config.yaml back to the model the store was built with, or re-embed every stored row with "
+            f"the configured one: stop the indexer, then run `python -m scripts.rebuild_index embedding` from "
+            f"the rag directory. It keeps the old collections as <name>_previous_embedding."
+        )
 
     def _ensure_client(self) -> None:
         """Rebuild the ChromaDB client and collections if they were unloaded."""
