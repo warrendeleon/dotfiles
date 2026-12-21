@@ -11,6 +11,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+# Only for an embedding_model given as a HuggingFace path (sentence-transformers backend).
+local = ["sentence-transformers", "torch"]
 
 [project.scripts]
 rag-server = "src.server:main"

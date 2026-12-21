@@ -44,16 +44,14 @@ def _chunk_text(text: str, size: int = OLLAMA_CHUNK_SIZE, overlap: int = OLLAMA_
 
 
 def _detect_embedding_model() -> str:
-    """Pick the best embedding model based on system specs.
+    """Pick the Ollama embedding model that suits this machine.
 
-    Returns a HuggingFace model path (contains '/') for sentence-transformers,
-    or a bare Ollama model name otherwise.
+    Mirrors the models setup.sh pulls and config.yaml.template describes:
+      Apple Silicon, 32GB+ RAM: qwen3-embedding:8b
+      anything else:            mxbai-embed-large
 
-    Apple Silicon (unified GPU memory = RAM):
-      32GB+: Qwen/Qwen3-Embedding-4B  (sentence-transformers + MPS)
-      <32GB: mixedbread-ai/mxbai-embed-large-v1  (sentence-transformers + MPS)
-    Linux/CPU-only:
-      mixedbread-ai/mxbai-embed-large-v1  (sentence-transformers on CPU)
+    A HuggingFace path (contains '/') selects the optional sentence-transformers
+    backend instead, but only when set explicitly in config.yaml.
     """
     import platform
     import subprocess
@@ -88,9 +86,9 @@ def _detect_embedding_model() -> str:
             pass
 
     if is_apple_silicon and ram_gb >= 32:
-        return "Qwen/Qwen3-Embedding-4B"
+        return "qwen3-embedding:8b"
 
-    return "mixedbread-ai/mxbai-embed-large-v1"
+    return DEFAULT_OLLAMA_MODEL
 
 
 def _load_config() -> dict:
@@ -125,6 +123,19 @@ def _load_embedding_device() -> str | None:
     return None
 
 
+def _require_torch() -> Any:
+    """Import torch for the optional sentence-transformers backend, or say how to get it."""
+    try:
+        import torch
+    except ImportError as e:
+        raise RuntimeError(
+            "The sentence-transformers embedding backend needs torch and sentence-transformers. "
+            "Install them with `pip install -e '.[local]'` in the rag directory, or set "
+            "embedding_model in ~/.rag/config.yaml to an Ollama model such as qwen3-embedding:8b."
+        ) from e
+    return torch
+
+
 class SentenceTransformersEmbeddingFunction(EmbeddingFunction[Documents]):
     """Embed text via a local sentence-transformers model.
 
@@ -136,7 +147,7 @@ class SentenceTransformersEmbeddingFunction(EmbeddingFunction[Documents]):
         self.model_name = model or _load_embedding_model()
 
         if device is None:
-            import torch
+            torch = _require_torch()
             if torch.backends.mps.is_available():
                 device = "mps"
             elif torch.cuda.is_available():
@@ -161,6 +172,7 @@ class SentenceTransformersEmbeddingFunction(EmbeddingFunction[Documents]):
 
     def _ensure_loaded(self) -> None:
         if self._model is None:
+            _require_torch()
             from sentence_transformers import SentenceTransformer
             logger.info(
                 "Loading sentence-transformers model: %s (device=%s)",
@@ -177,7 +189,7 @@ class SentenceTransformersEmbeddingFunction(EmbeddingFunction[Documents]):
         if self._model is None:
             return
         import gc
-        import torch
+        torch = _require_torch()
         del self._model
         self._model = None
         gc.collect()
@@ -186,7 +198,7 @@ class SentenceTransformersEmbeddingFunction(EmbeddingFunction[Documents]):
         logger.info("Unloaded embedding model %s", self.model_name)
 
     def __call__(self, input: Documents) -> Embeddings:
-        import torch
+        torch = _require_torch()
 
         self._ensure_loaded()
         assert self._model is not None
@@ -283,7 +295,9 @@ class OllamaEmbeddingFunction(EmbeddingFunction[Documents]):
             vecs = [v for v in (self._embed_chunk(c) for c in _chunk_text(text)) if v is not None]
             if not vecs:
                 raise RuntimeError(
-                    f"Ollama embedding failed for every chunk of a {len(text)}-char input"
+                    f"Ollama embedding failed for every chunk of a {len(text)}-char input. "
+                    f"Check that Ollama is running at {self.base_url} and the model is pulled "
+                    f"(`ollama pull {self.model}`)."
                 )
             mean = np.asarray(vecs, dtype=np.float32).mean(axis=0)
             norm = float(np.linalg.norm(mean)) or 1.0
@@ -316,9 +330,9 @@ class Store:
         )
         if embedding_fn is None:
             model_name = _load_embedding_model()
-            # HuggingFace paths (e.g. "Qwen/Qwen3-Embedding-4B") use
-            # sentence-transformers. Bare names (e.g. "mxbai-embed-large")
-            # fall back to the legacy Ollama backend.
+            # Bare names (e.g. "qwen3-embedding:8b") use Ollama, the default.
+            # HuggingFace paths (e.g. "Qwen/Qwen3-Embedding-8B") use the optional
+            # sentence-transformers backend.
             if "/" in model_name:
                 device = _load_embedding_device()
                 embedding_fn = SentenceTransformersEmbeddingFunction(model=model_name, device=device)
