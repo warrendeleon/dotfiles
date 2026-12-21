@@ -56,3 +56,31 @@ def test_second_change_after_requeue_is_still_one_job(queue: JobQueue, tmp_path:
 
     assert queue.stats() == {"completed": 1}
     assert queue.dequeue() == []
+
+
+def test_job_that_keeps_killing_the_process_ends_as_failed(queue: JobQueue, tmp_path: Path) -> None:
+    """A crash never calls fail(); recover_stale must still count the attempt."""
+    convo = tmp_path / "s.jsonl"
+    convo.write_text("x\n")
+    queue.enqueue(str(convo), "conversation")
+
+    for _ in range(10):  # claim, die, restart
+        if not queue.dequeue():
+            break
+        queue.recover_stale()
+
+    assert queue.stats() == {"failed": 1}
+    failed = queue.get_failed_jobs()[0]
+    assert failed["attempts"] == failed["max_attempts"]
+    assert "stale" in failed["error"]
+
+
+def test_recover_stale_requeues_a_job_with_attempts_left(queue: JobQueue, tmp_path: Path) -> None:
+    convo = tmp_path / "s.jsonl"
+    convo.write_text("x\n")
+    queue.enqueue(str(convo), "conversation")
+    queue.dequeue()
+
+    assert queue.recover_stale() == 1
+
+    assert queue.stats() == {"pending": 1}

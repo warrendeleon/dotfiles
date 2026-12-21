@@ -265,11 +265,17 @@ class JobQueue:
         """Reset all jobs stuck in 'processing' (e.g. after a crash).
 
         On startup, any job still in 'processing' means the previous
-        process died mid-work. Reset them all to 'pending' for retry.
+        process died mid-work. Reset them to 'pending' for retry. A job that
+        has used all its attempts is marked 'failed' instead, so one that
+        kills the process every time cannot restart forever.
         """
         with self._conn() as conn:
             cursor = conn.execute(
-                """UPDATE jobs SET status = 'pending', error = 'recovered after stale processing'
+                """UPDATE jobs SET
+                       status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'pending' END,
+                       error = CASE WHEN attempts >= max_attempts
+                                    THEN 'stale processing, attempts used up'
+                                    ELSE 'recovered after stale processing' END
                    WHERE status = 'processing'""",
             )
             count = cursor.rowcount
