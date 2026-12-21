@@ -644,17 +644,39 @@ class Store:
         except Exception:
             logger.exception("FTS delete failed for %s (vector delete kept)", file_path)
 
-    def delete_stale(self, collection_name: str, file_path: str, keep_identifiers: list[str]) -> int:
+    def delete_stale(
+        self,
+        collection_name: str,
+        file_path: str,
+        keep_identifiers: list[str],
+        session_id: str | None = None,
+    ) -> int:
         """Delete this file's rows whose identifiers are not in keep_identifiers.
 
         Only rows whose file_path metadata is exactly `file_path` are considered,
         in both legs, so rows from any other file, including a transcript that no
         longer exists on disk, are never touched. Returns rows removed.
+
+        With `session_id`, rows that have no file_path metadata (an earlier bulk
+        re-embed wrote turns with session_id and turn_number only) are also
+        considered, but only when their id is exactly the id of that session's
+        turn_number: "<session>:<turn>" as that re-embed stored it, or the id the
+        parser gives the turn. Pass it only when the file name is unique on disk,
+        as those rows cannot otherwise be told apart from another file's.
         """
         keep = {_doc_id(collection_name, ident) for ident in keep_identifiers}
         col = self.collection(collection_name)
         stored = col.get(where={"file_path": file_path}, include=[])["ids"]
-        stale = [doc_id for doc_id in stored if doc_id not in keep]
+        if session_id is not None:
+            found = col.get(where={"session_id": session_id}, include=["metadatas"])
+            for doc_id, meta in zip(found["ids"], found["metadatas"]):
+                meta = meta or {}
+                turn = meta.get("turn_number")
+                if "file_path" in meta or not isinstance(turn, int) or isinstance(turn, bool):
+                    continue
+                if doc_id in (f"{session_id}:{turn}", _doc_id(collection_name, f"{session_id}:turn:{turn}")):
+                    stored.append(doc_id)
+        stale = [doc_id for doc_id in dict.fromkeys(stored) if doc_id not in keep]
         for start in range(0, len(stale), 500):
             col.delete(ids=stale[start:start + 500])
         if stale:

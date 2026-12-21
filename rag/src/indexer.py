@@ -81,6 +81,7 @@ def index_conversation(
     *,
     force: bool = False,
     heartbeat: Any = None,
+    unique_name: bool = False,
 ) -> int:
     """Index one transcript's turns. Returns the number of turns embedded.
 
@@ -89,7 +90,9 @@ def index_conversation(
     turn is often first seen without its answer, so compare text, not
     identifiers. Rows this file once produced under ids the parser no longer
     emits (turn numbers shift when the parser changes) are deleted afterwards;
-    rows of other files are never touched.
+    rows of other files are never touched. Set `unique_name` only when no other
+    transcript on disk has this file name: rows of this session written without
+    file_path are then cleaned up too (see Store.delete_stale).
     """
     turns = parse_conversation(path)
     if not turns:
@@ -148,7 +151,8 @@ def index_conversation(
             )
 
     removed = store.delete_stale(
-        "conversations", str(path), [turn["identifier"] for turn in turns]
+        "conversations", str(path), [turn["identifier"] for turn in turns],
+        session_id=path.stem if unique_name else None,
     )
     if removed:
         logger.info("Removed %d stale turn rows for %s", removed, path.name)

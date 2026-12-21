@@ -8,9 +8,11 @@ Conversations: use it after a parser change, which renumbers turns, so rows writ
 old parser are replaced. For every transcript that exists, the turns are
 parsed again, all of them are embedded (unchanged text included), and rows
 that file once produced under ids the parser no longer emits are deleted, in
-both the vector and keyword indexes. A transcript that is no longer on disk is
-never read and its rows are never touched: those stored turns are the only
-copy left.
+both the vector and keyword indexes. Rows stored without file_path (an earlier
+bulk re-embed dropped it) are matched by session and exact turn id instead,
+and only for file names that occur once on disk. A transcript that is no
+longer on disk is never read and its rows are never touched: those stored
+turns are the only copy left.
 
 Safe to interrupt and rerun. Each finished transcript is recorded in a
 progress file, and a rerun skips them. Pass --restart to begin a new pass.
@@ -35,6 +37,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -70,6 +73,11 @@ def rebuild_conversations(
         progress_path.unlink()
     done = set(progress_path.read_text(encoding="utf-8").splitlines()) if progress_path.exists() else set()
 
+    # Turn ids come from the file name alone, and subagent transcripts are often
+    # copied into several sessions under one name, so rows stored without
+    # file_path are matched only when the name occurs once on disk (excluded
+    # projects included).
+    names = Counter(path.stem for path in projects_dir.rglob("*.jsonl"))
     counts = {"rebuilt": 0, "skipped": 0, "turns": 0}
     for path in _transcripts(projects_dir):
         if str(path) in done:
@@ -77,7 +85,7 @@ def rebuild_conversations(
             continue
         if limit is not None and counts["rebuilt"] >= limit:
             break
-        counts["turns"] += index_conversation(store, path, force=True)
+        counts["turns"] += index_conversation(store, path, force=True, unique_name=names[path.stem] == 1)
         with open(progress_path, "a", encoding="utf-8") as progress:
             progress.write(f"{path}\n")
         counts["rebuilt"] += 1
