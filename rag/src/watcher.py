@@ -74,7 +74,7 @@ class Watcher:
         if not path.is_file() or path.suffix != ".jsonl":
             return
 
-        if not str(path.resolve()).startswith(str(CLAUDE_PROJECTS_DIR)):
+        if CLAUDE_PROJECTS_DIR not in path.resolve().parents:
             return
 
         if is_excluded_project(path):
