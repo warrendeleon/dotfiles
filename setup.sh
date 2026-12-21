@@ -1970,7 +1970,7 @@ elif [[ -d "$RAG_DIR" ]]; then
       success "Config already exists"
     fi
 
-    # Create Python virtual environment (chromadb requires Python ≤3.13)
+    # Create Python virtual environment (3.13 is the tested version; onnxruntime has no wheel for 3.15)
     if [[ ! -d "$RAG_HOME/venv" ]]; then
       info "Creating Python virtual environment..."
       PYTHON_313="/opt/homebrew/opt/python@3.13/bin/python3.13"

@@ -41,7 +41,7 @@ Runtime state lives in `~/.rag/`, not in the repo:
 ├── sync/            rsync state + manifests for multi-machine sync.
 ├── logs/            stdout/stderr from the launchd jobs.
 ├── machine-id       Hostname tag for sync.
-├── venv/            Python 3.13 virtualenv (chromadb won't build on 3.14+).
+├── venv/            Python 3.13 virtualenv (onnxruntime, which chromadb needs, has no wheel for 3.15).
 └── start-server.sh  Wrapper Claude Code's MCP config calls.
 ```
 
@@ -173,7 +173,7 @@ The worker also pauses below 15% battery and resumes above 20%.
 `setup.sh` step 28 ("RAG System") handles everything. What it does:
 
 1. Creates `~/.rag/`, copies `config.yaml.template` → `~/.rag/config.yaml` if missing.
-2. Builds a Python 3.13 venv at `~/.rag/venv` (pinned because chromadb won't build on 3.14+).
+2. Builds a Python 3.13 venv at `~/.rag/venv` (the tested version; onnxruntime, which chromadb needs, has no wheel for 3.15).
 3. `pip install -r requirements.txt` and `pip install -e .` for the rag package.
 4. Auto-detects the embedding model and pulls it with Ollama.
 5. Installs all three launchd plists, substituting `__HOME__` with the real home path.
@@ -240,7 +240,7 @@ A foreign-files manifest at `~/.rag/sync/foreign-files.txt` tracks which JSONLs 
 
 ## Gotchas
 
-- chromadb fails to build on Python 3.14+. The venv pins 3.13 deliberately.
+- Install fails on Python 3.15: onnxruntime, which chromadb needs, has no wheel for it. The venv pins 3.13, the tested version.
 - Ollama has to be running before the first search or index job. Start it with `brew services start ollama`.
 - fswatch must be installed (`brew install fswatch`); the watcher subprocess will exit immediately otherwise.
 - The MCP server is registered as a stdio server. Claude Code spawns it, so do not run a long-lived `src.server` process yourself.
