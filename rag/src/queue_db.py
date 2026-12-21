@@ -203,8 +203,21 @@ class JobQueue:
         return jobs
 
     def complete(self, job_id: int, file_hash: str | None = None) -> None:
-        """Mark a job as completed."""
+        """Mark a job as completed.
+
+        file_hash is the hash the job was processed at. If the row now holds a
+        different hash, the file changed while the job ran (enqueue folds that
+        event into the in-flight row), so the new content has not been indexed:
+        put the job back to pending instead of completing it.
+        """
         with self._conn() as conn:
+            row = conn.execute("SELECT file_hash FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row and file_hash and row["file_hash"] != file_hash:
+                conn.execute(
+                    "UPDATE jobs SET status = 'pending', attempts = 0, next_retry = 0, error = NULL WHERE id = ?",
+                    (job_id,),
+                )
+                return
             conn.execute(
                 "UPDATE jobs SET status = 'completed', file_hash = COALESCE(?, file_hash) WHERE id = ?",
                 (file_hash, job_id),
