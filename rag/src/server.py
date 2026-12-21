@@ -11,6 +11,7 @@ from mcp.server.fastmcp import FastMCP
 
 from .store import Store
 from .queue_db import JobQueue, JobType
+from .watcher import EXCLUDED_PROJECT_SUFFIXES
 from .audit import AuditLog
 
 logger = logging.getLogger(__name__)
@@ -263,8 +264,10 @@ def index_file(path: str) -> str:
     if not _is_allowed_path(file_path):
         return "Path is outside allowed directories."
 
-    if "-dotfiles-rag" in str(file_path):
-        return "Files in the dotfiles-rag project are excluded (pipeline artifacts)."
+    # Refuse what the watcher refuses: these projects hold the pipeline's own transcripts.
+    for suffix in EXCLUDED_PROJECT_SUFFIXES:
+        if suffix in str(file_path):
+            return f"Files in the {suffix.strip('-')} project are excluded (pipeline artifacts)."
 
     if file_path.is_symlink():
         resolved = file_path.resolve()

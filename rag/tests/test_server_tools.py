@@ -1,10 +1,14 @@
-"""MCP tools return a message instead of raising when a backing service fails."""
+"""MCP tools answer with a message when a service fails, and index_file applies the watcher's exclusions."""
 
 from __future__ import annotations
+
+from pathlib import Path
 
 import pytest
 
 import src.server as server
+from src.queue_db import JobQueue
+from src.watcher import EXCLUDED_PROJECT_SUFFIXES
 
 
 @pytest.fixture
@@ -49,3 +53,35 @@ def test_queue_tools_return_a_message_when_the_queue_fails(monkeypatch: pytest.M
     monkeypatch.setattr(server, "_queue", BrokenQueue())
     out = call()
     assert out == "Job queue unavailable."
+
+
+@pytest.mark.parametrize("suffix", EXCLUDED_PROJECT_SUFFIXES)
+def test_index_file_refuses_every_project_the_watcher_excludes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    root = tmp_path / ".claude"
+    project = root / "projects" / f"-home-user-{suffix}"
+    project.mkdir(parents=True)
+    transcript = project / "s.jsonl"
+    transcript.write_text("{}\n")
+    queue = JobQueue(db_path=tmp_path / "q.db")
+    monkeypatch.setattr(server, "_ALLOWED_ROOTS", (root.resolve(),))
+    monkeypatch.setattr(server, "_queue", queue)
+
+    out = server.index_file(str(transcript))
+
+    assert not out.startswith("Queued")
+    assert queue.stats() == {}
+
+
+def test_index_file_still_queues_an_ordinary_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / ".claude"
+    project = root / "projects" / "-home-user-app"
+    project.mkdir(parents=True)
+    transcript = project / "s.jsonl"
+    transcript.write_text("{}\n")
+    queue = JobQueue(db_path=tmp_path / "q.db")
+    monkeypatch.setattr(server, "_ALLOWED_ROOTS", (root.resolve(),))
+    monkeypatch.setattr(server, "_queue", queue)
+
+    assert server.index_file(str(transcript)).startswith("Queued")
