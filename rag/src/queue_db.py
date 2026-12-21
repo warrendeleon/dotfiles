@@ -137,6 +137,10 @@ class JobQueue:
         fhash = _file_hash(file_path)
 
         with self._conn() as conn:
+            # Take the write lock before reading, so a complete() cannot finish
+            # the row between the lookup below and the update that folds this
+            # event into it.
+            conn.execute("BEGIN IMMEDIATE")
             # Deduplicate: skip if pending/processing job exists for same path
             row = conn.execute(
                 """SELECT id, file_hash FROM jobs
@@ -205,22 +209,22 @@ class JobQueue:
     def complete(self, job_id: int, file_hash: str | None = None) -> None:
         """Mark a job as completed.
 
-        file_hash is the hash the job was processed at. If the row now holds a
-        different hash, the file changed while the job ran (enqueue folds that
-        event into the in-flight row), so the new content has not been indexed:
-        put the job back to pending instead of completing it.
+        file_hash is the hash the job was processed at, None for a file that
+        was absent. If the row now holds a different hash (None counts), the
+        file changed while the job ran (enqueue folds that event into the
+        in-flight row), so the new content has not been indexed: put the job
+        back to pending instead. One statement, so an enqueue cannot land
+        between the comparison and the write.
         """
         with self._conn() as conn:
-            row = conn.execute("SELECT file_hash FROM jobs WHERE id = ?", (job_id,)).fetchone()
-            if row and file_hash and row["file_hash"] != file_hash:
-                conn.execute(
-                    "UPDATE jobs SET status = 'pending', attempts = 0, next_retry = 0, error = NULL WHERE id = ?",
-                    (job_id,),
-                )
-                return
             conn.execute(
-                "UPDATE jobs SET status = 'completed', file_hash = COALESCE(?, file_hash) WHERE id = ?",
-                (file_hash, job_id),
+                """UPDATE jobs SET
+                       status = CASE WHEN file_hash IS ? THEN 'completed' ELSE 'pending' END,
+                       attempts = CASE WHEN file_hash IS ? THEN attempts ELSE 0 END,
+                       next_retry = CASE WHEN file_hash IS ? THEN next_retry ELSE 0 END,
+                       error = CASE WHEN file_hash IS ? THEN error ELSE NULL END
+                   WHERE id = ?""",
+                (file_hash, file_hash, file_hash, file_hash, job_id),
             )
 
     def release(self, job_id: int) -> None:
