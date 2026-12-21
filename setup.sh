@@ -1977,7 +1977,7 @@ elif [[ -d "$RAG_DIR" ]]; then
       if [[ -x "$PYTHON_313" ]]; then
         "$PYTHON_313" -m venv "$RAG_HOME/venv"
       else
-        warn "Python 3.13 not found at $PYTHON_313 — falling back to python3 (chromadb may fail on 3.14+)"
+        warn "Python 3.13 not found at $PYTHON_313 — falling back to python3 (install fails on 3.15: no onnxruntime wheel)"
         python3 -m venv "$RAG_HOME/venv"
       fi
       success "Virtual environment created"
