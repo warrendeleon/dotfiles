@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from src.store import Store
-from tests.conftest import FakeEmbed
+from tests.conftest import FakeEmbed, subprocess_env
 from tests.test_embedding_default import _built, _interrupt_at_rename, _rows
 from tests.test_embedding_model_change import Model, _built_client
 
@@ -111,7 +111,7 @@ def test_the_documented_discard_command_removes_an_abandoned_copy(tmp_path: Path
         migrate_embedding(client, Model("model-b", fail_after=3), batch=1, log=lambda *_: None)
     del client
     rag_root = Path(__file__).resolve().parent.parent
-    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    env = subprocess_env(tmp_path)
 
     result = subprocess.run(
         [sys.executable, "-m", "scripts.rebuild_index", "discard-unfinished"],

@@ -12,7 +12,7 @@ import pytest
 
 import src.store as store
 from src.store import OllamaEmbeddingFunction, SentenceTransformersEmbeddingFunction, Store
-from tests.conftest import FakeEmbed
+from tests.conftest import FakeEmbed, subprocess_env
 
 
 class _Response(io.BytesIO):
@@ -413,7 +413,7 @@ def test_the_documented_drop_previous_command_deletes_the_old_collections(tmp_pa
     migrate_embedding(client, OtherEmbed(), log=lambda *_: None)
     del client
     rag_root = Path(__file__).resolve().parent.parent
-    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    env = subprocess_env(tmp_path)
 
     def run():
         return subprocess.run(
