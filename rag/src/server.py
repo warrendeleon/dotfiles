@@ -154,10 +154,9 @@ def search(query: str, n_results: int = 10) -> str:
         n_results: Number of results to return (default 10).
     """
     n_results = min(max(1, n_results), MAX_SEARCH_RESULTS)
-    store = _get_store()
 
     try:
-        results = store.search(query, n_results=n_results)
+        results = _get_store().search(query, n_results=n_results)
     except Exception:
         logger.exception("Search failed")
         return "Search failed. Check that the embedding model is available."
@@ -183,9 +182,8 @@ def get_chunks(ids: list[str]) -> str:
     """
     if not ids:
         return "No ids given."
-    store = _get_store()
     try:
-        docs = store.get_documents(ids)
+        docs = _get_store().get_documents(ids)
     except Exception:
         logger.exception("get_chunks failed")
         return "Failed to fetch chunks."
@@ -212,9 +210,8 @@ def get_context(topic: str, n_results: int = 5) -> str:
         n_results: Number of results (default 5).
     """
     n_results = min(max(1, n_results), MAX_SEARCH_RESULTS)
-    store = _get_store()
     try:
-        results = store.search(query=topic, n_results=n_results)
+        results = _get_store().search(query=topic, n_results=n_results)
     except Exception:
         logger.exception("get_context failed")
         return "Context lookup failed. Check that the embedding model is available."
@@ -303,7 +300,11 @@ def get_indexing_status() -> str:
         logger.exception("Failed to access job queue")
         return "Job queue unavailable."
 
-    counts = queue.stats()
+    try:
+        counts = queue.stats()
+    except Exception:
+        logger.exception("Failed to read job queue stats")
+        return "Job queue unavailable."
     if not counts:
         return "Queue is empty. No jobs have been submitted."
 
@@ -352,7 +353,11 @@ def get_failed_jobs(limit: int = 20) -> str:
         logger.exception("Failed to access job queue")
         return "Job queue unavailable."
 
-    jobs = queue.get_failed_jobs(limit=limit)
+    try:
+        jobs = queue.get_failed_jobs(limit=limit)
+    except Exception:
+        logger.exception("Failed to read failed jobs")
+        return "Job queue unavailable."
     if not jobs:
         return "No failed jobs."
 
