@@ -93,7 +93,8 @@ def _extract_session_metadata(path: Path) -> dict[str, str]:
 def parse_conversation(path: str | Path) -> list[dict[str, Any]]:
     """Parse a JSONL conversation file into indexable turn documents.
 
-    Each turn pairs a user message with its assistant response.
+    Each turn pairs a user prompt with all the assistant text that follows it,
+    up to the next prompt. Tool calls, tool results and thinking are dropped.
     Returns a list of dicts with keys: text, metadata, needs_summary.
 
     Streams the file line by line so large files (300MB+) are handled
@@ -128,30 +129,34 @@ def parse_conversation(path: str | Path) -> list[dict[str, Any]]:
         logger.exception("Failed to read %s", path)
         return []
 
-    # Group into turns (user Q + assistant A)
+    # Group into turns. A prompt is a user record with text; Claude Code also
+    # logs tool results as user records, which carry no text and are skipped.
+    # The assistant writes one record per content block, so every assistant
+    # text up to the next prompt belongs to the same turn.
     turns: list[dict[str, Any]] = []
-    i = 0
     turn_number = 0
-    while i < len(filtered):
-        role, msg = filtered[i]
+    current: dict[str, Any] | None = None
+
+    def close_turn() -> None:
+        if current is None:
+            return
+        user_text = current["user_text"]
+        assistant_text = "\n\n".join(current["assistant_parts"])
+        combined = f"User: {user_text}\n\nAssistant: {assistant_text}" if assistant_text else f"User: {user_text}"
+        turns.append({
+            "text": combined,
+            "metadata": current["metadata"],
+            "identifier": current["identifier"],
+        })
+
+    for role, msg in filtered:
+        text = _clean_text(_get_message_content(msg))
+        if not text:
+            continue
 
         if role == "user":
-            user_text = _clean_text(_get_message_content(msg))
-
-            # Look for the next assistant response
-            assistant_text = ""
-            if i + 1 < len(filtered) and filtered[i + 1][0] == "assistant":
-                assistant_text = _clean_text(_get_message_content(filtered[i + 1][1]))
-                i += 2
-            else:
-                i += 1
-
-            if not user_text and not assistant_text:
-                continue
-
+            close_turn()
             turn_number += 1
-            combined = f"User: {user_text}\n\nAssistant: {assistant_text}" if assistant_text else f"User: {user_text}"
-
             metadata = {
                 **session_meta,
                 "turn_number": turn_number,
@@ -164,13 +169,15 @@ def parse_conversation(path: str | Path) -> list[dict[str, Any]]:
             if ts:
                 metadata["timestamp"] = str(ts)
 
-            turns.append({
-                "text": combined,
+            current = {
+                "user_text": text,
+                "assistant_parts": [],
                 "metadata": metadata,
                 "identifier": f"{path.stem}:turn:{turn_number}",
-            })
-        else:
-            # Orphan assistant message without a preceding user message
-            i += 1
+            }
+        elif current is not None:
+            current["assistant_parts"].append(text)
+        # else: orphan assistant message without a preceding user message
 
+    close_turn()
     return turns
