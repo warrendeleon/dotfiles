@@ -122,3 +122,21 @@ def test_the_documented_discard_command_removes_an_abandoned_copy(tmp_path: Path
     assert "conversations_migrating" in result.stdout
     names = {c.name for c in _built_client(tmp_path / ".rag" / "chromadb").list_collections()}
     assert names == {"conversations", "wiki"}
+
+
+def test_discard_unfinished_keeps_a_copy_whose_original_collection_is_missing(tmp_path: Path) -> None:
+    from scripts.rebuild_index import MigrationRefused, discard_unfinished
+
+    client = _abandoned(tmp_path)
+    client.delete_collection("conversations")  # by hand: the copy now holds the only conversations rows
+    before = _rows(client)
+    assert before["conversations_migrating"]
+
+    with pytest.raises(MigrationRefused) as err:
+        discard_unfinished(client, log=lambda *_: None)
+
+    message = str(err.value)
+    assert "conversations collection is missing" in message
+    assert "only remaining rows" in message and "Nothing was deleted" in message
+    assert "Restore the missing collection" in message
+    assert _rows(client) == before

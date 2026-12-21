@@ -273,14 +273,21 @@ def discard_unfinished(client, *, log=print) -> dict[str, int]:
     """Delete the <name>_migrating copies of an embedding migration that was stopped and abandoned.
 
     Returns the rows each deleted copy held. The live collections are not touched. Raises
-    MigrationRefused, before deleting anything, once the swap has begun: from then on a copy
-    holds rows the live collections do not.
+    MigrationRefused, before deleting anything, once the swap has begun (from then on a copy
+    holds rows the live collections do not) and when a copy has no original collection.
     """
     states = _states(client)
     if _mid_swap(states):
         raise MigrationRefused(
             f"The swap of the new collections has begun, so nothing was deleted. Run `{MIGRATE_COMMAND}` to "
             f"finish it."
+        )
+    orphans = [name for name, (live, migrating, _previous) in states.items() if migrating and not live]
+    if orphans:
+        details = "; ".join(f"The {name} collection is missing, so {name}_migrating may hold the only remaining rows" for name in orphans)
+        raise MigrationRefused(
+            f"{details}. Nothing was deleted. Restore the missing collection from a backup of the store, then run "
+            f"`{DISCARD_COMMAND}` again if the copy is still unwanted."
         )
     dropped: dict[str, int] = {}
     for name, (_live, migrating, _previous) in states.items():
