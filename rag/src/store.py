@@ -343,6 +343,8 @@ class Store:
         if embedding_fn is None:
             embedding_fn = default_embedding_function()
         self._embed_fn = embedding_fn
+        # Set by each search: why the vector leg returned nothing, or None.
+        self.vector_error: str | None = None
         self._collections: dict[str, chromadb.Collection] = {}
 
         for name in COLLECTIONS:
@@ -536,6 +538,9 @@ class Store:
 
         per_collection = n_results
         self._ensure_client()
+        self.vector_error = None
+        failures: list[Exception] = []
+        queried = 0
 
         for name in targets:
             if name not in self._collections:
@@ -556,9 +561,11 @@ class Store:
                     kwargs["where"] = where
 
                 results = col.query(**kwargs)
-            except Exception:
+            except Exception as e:
                 logger.exception("Search failed on collection %s", name)
+                failures.append(e)
                 continue
+            queried += 1
 
             if not results or not results["ids"] or not results["ids"][0]:
                 continue
@@ -576,6 +583,12 @@ class Store:
                     "metadata": metas[i],
                     "distance": dists[i],
                 })
+
+        if failures and not queried:
+            # Every collection that had rows failed to embed the query. Keep the
+            # cause, which names the model and the command to run, for the caller.
+            first = failures[0]
+            self.vector_error = f"{type(first).__name__}: {str(first)[:400]}"
 
         # Sort by distance (lower = better for cosine)
         all_results.sort(key=lambda r: r["distance"])

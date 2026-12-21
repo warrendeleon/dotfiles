@@ -23,18 +23,18 @@ def broken_store(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "call",
+    ("call", "lead"),
     [
-        lambda: server.search("anything"),
-        lambda: server.get_chunks(["abc"]),
-        lambda: server.get_context("anything"),
+        (lambda: server.search("anything"), "Search failed"),
+        (lambda: server.get_chunks(["abc"]), "Failed to fetch chunks"),
+        (lambda: server.get_context("anything"), "Context lookup failed"),
     ],
     ids=["search", "get_chunks", "get_context"],
 )
-def test_tool_returns_a_message_when_the_store_cannot_open(broken_store, call) -> None:
+def test_tool_returns_a_message_when_the_store_cannot_open(broken_store, call, lead) -> None:
     out = call()
-    assert isinstance(out, str)
-    assert out
+    assert out.startswith(lead)
+    assert "No module named 'torch'" in out  # the cause reaches the caller
 
 
 @pytest.mark.parametrize(
@@ -85,3 +85,73 @@ def test_index_file_still_queues_an_ordinary_project(tmp_path: Path, monkeypatch
     monkeypatch.setattr(server, "_queue", queue)
 
     assert server.index_file(str(transcript)).startswith("Queued")
+
+
+# --- the embedder is unreachable ----------------------------------------------
+
+@pytest.fixture
+def ollama_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A store on the default Ollama embedder whose server can be switched off."""
+    import io
+    import json
+    import urllib.error
+
+    import src.store as store_module
+    from src.store import Store
+
+    monkeypatch.setattr(store_module, "_load_embedding_model", lambda: "test-embed:1b")
+    monkeypatch.setattr(store_module, "OLLAMA_RETRY_DELAY", 0)
+    state = {"up": True}
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(req, timeout=None):
+        if not state["up"]:
+            raise urllib.error.URLError("connection refused")
+        return Response(json.dumps({"embeddings": [[1.0, 0.0, 0.0]]}).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    store = Store(db_path=tmp_path / "chroma")
+    store.upsert("wiki", "page:0", "retry policy is four attempts", {"file_path": "/wiki/p.md"})
+    monkeypatch.setattr(server, "_store", store)
+    return state
+
+
+def test_search_names_the_model_and_command_when_ollama_is_down(ollama_store) -> None:
+    ollama_store["up"] = False
+
+    out = server.search("completely unrelated words")
+
+    assert out.startswith("Search failed")
+    assert "test-embed:1b" in out
+    assert "ollama pull test-embed:1b" in out
+
+
+def test_get_context_names_the_model_and_command_when_ollama_is_down(ollama_store) -> None:
+    ollama_store["up"] = False
+
+    out = server.get_context("completely unrelated words")
+
+    assert "test-embed:1b" in out and "ollama pull test-embed:1b" in out
+
+
+def test_search_keeps_keyword_hits_and_says_semantic_search_is_off(ollama_store) -> None:
+    ollama_store["up"] = False
+
+    out = server.search("retry")
+
+    assert "retry policy is four attempts" in out
+    assert "keyword matches only" in out
+    assert "ollama pull test-embed:1b" in out
+
+
+def test_search_has_no_warning_when_ollama_is_up(ollama_store) -> None:
+    out = server.search("retry")
+
+    assert "keyword matches only" not in out
+    assert "Search failed" not in out

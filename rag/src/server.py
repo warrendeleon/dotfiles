@@ -51,6 +51,18 @@ def _get_audit() -> AuditLog:
     return _audit
 
 
+def _cause(error: Exception) -> str:
+    """The exception type and message, trimmed, so a failure is not reduced to a generic line."""
+    return f"{type(error).__name__}: {str(error)[:400]}"
+
+
+def _degraded_note(store: Store) -> str:
+    """A leading line when only the keyword leg answered, with the reason."""
+    if not store.vector_error:
+        return ""
+    return f"Semantic search is unavailable, so these are keyword matches only. {store.vector_error}\n\n"
+
+
 def _is_allowed_path(path: Path) -> bool:
     """Check that a resolved path falls under an allowed root."""
     try:
@@ -157,16 +169,20 @@ def search(query: str, n_results: int = 10) -> str:
     n_results = min(max(1, n_results), MAX_SEARCH_RESULTS)
 
     try:
-        results = _get_store().search(query, n_results=n_results)
-    except Exception:
+        store = _get_store()
+        results = store.search(query, n_results=n_results)
+    except Exception as e:
         logger.exception("Search failed")
-        return "Search failed. Check that the embedding model is available."
+        return f"Search failed: {_cause(e)}. Check that the embedding model is available."
 
+    if store.vector_error and not results:
+        return f"Search failed: {store.vector_error}"
     if not results:
         return "No results found."
 
+    note = _degraded_note(store)
     return (
-        f"{len(results)} hit(s). Compact index below; call get_chunks([ids]) "
+        f"{note}{len(results)} hit(s). Compact index below; call get_chunks([ids]) "
         f"for full text.\n\n" + format_index(results)
     )
 
@@ -185,9 +201,9 @@ def get_chunks(ids: list[str]) -> str:
         return "No ids given."
     try:
         docs = _get_store().get_documents(ids)
-    except Exception:
+    except Exception as e:
         logger.exception("get_chunks failed")
-        return "Failed to fetch chunks."
+        return f"Failed to fetch chunks: {_cause(e)}"
 
     if not docs:
         return "No matching chunks found for those ids."
@@ -212,13 +228,16 @@ def get_context(topic: str, n_results: int = 5) -> str:
     """
     n_results = min(max(1, n_results), MAX_SEARCH_RESULTS)
     try:
-        results = _get_store().search(query=topic, n_results=n_results)
-    except Exception:
+        store = _get_store()
+        results = store.search(query=topic, n_results=n_results)
+    except Exception as e:
         logger.exception("get_context failed")
-        return "Context lookup failed. Check that the embedding model is available."
+        return f"Context lookup failed: {_cause(e)}. Check that the embedding model is available."
+    if store.vector_error and not results:
+        return f"Context lookup failed: {store.vector_error}"
     if not results:
         return "No results found."
-    return format_full(results, with_relevance=True)
+    return _degraded_note(store) + format_full(results, with_relevance=True)
 
 
 @mcp.tool()
