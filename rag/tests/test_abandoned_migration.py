@@ -140,3 +140,23 @@ def test_discard_unfinished_keeps_a_copy_whose_original_collection_is_missing(tm
     assert "only remaining rows" in message and "Nothing was deleted" in message
     assert "Restore the missing collection" in message
     assert _rows(client) == before
+
+
+def test_copies_started_with_two_models_offer_only_a_way_out_that_can_be_followed(tmp_path: Path) -> None:
+    from scripts.rebuild_index import MigrationRefused, migrate_embedding
+
+    client = _built(tmp_path / "chroma")
+    for name, model in (("conversations_migrating", "model-a"), ("wiki_migrating", "model-b")):
+        copy = client.get_or_create_collection(name, embedding_function=Model(model), metadata={"hnsw:space": "cosine"})
+        copy.add(ids=["x"], documents=["x"])
+    before = _rows(client)
+
+    with pytest.raises(MigrationRefused) as err:
+        migrate_embedding(client, Model("model-c"), log=lambda *_: None)
+
+    message = str(err.value)
+    assert "conversations_migrating was started with same-backend (model-a)" in message
+    assert "wiki_migrating was started with same-backend (model-b)" in message
+    assert "python -m scripts.rebuild_index discard-unfinished" in message
+    assert "back to that model" not in message and "set embedding_model" not in message  # no single model fits both
+    assert _rows(client) == before

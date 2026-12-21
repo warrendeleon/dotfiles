@@ -191,13 +191,25 @@ def migrate_embedding(client, embedding_fn, *, batch: int = 64, log=print) -> di
             )
     leftovers = [name for name, state in states.items() if state[1] and not _built_with(client, f"{name}_migrating", embedding_fn)]
     if leftovers:
-        details = "; ".join(f"{name}_migrating was started with {_recorded(client, f'{name}_migrating')}" for name in leftovers)
+        started_with = {name: _recorded(client, f"{name}_migrating") for name in leftovers}
+        details = "; ".join(f"{name}_migrating was started with {model}" for name, model in started_with.items())
         way_out = (
             f"Either set embedding_model in ~/.rag/config.yaml back to that model and run `{MIGRATE_COMMAND}` to "
             f"finish the copy, or run `{DISCARD_COMMAND}` to delete the copy and then `{MIGRATE_COMMAND}` to start "
             f"again with the configured model."
         )
-        if _mid_swap(states):
+        if len(set(started_with.values())) > 1:
+            # No single model finishes every copy, so setting one back would only refuse on the other.
+            way_out = (
+                f"The copies were started with different models, so none can be finished. Run `{DISCARD_COMMAND}` "
+                f"to delete them, then `{MIGRATE_COMMAND}` to start again with the configured model."
+            )
+            if _mid_swap(states):
+                way_out = (
+                    "The copies were started with different models and the swap has begun, so none can be finished "
+                    "or discarded here. Restore the store from a backup."
+                )
+        elif _mid_swap(states):
             way_out = (
                 f"The swap has already begun, so the copy cannot be discarded: set embedding_model in "
                 f"~/.rag/config.yaml back to that model and run `{MIGRATE_COMMAND}` to finish it."
