@@ -13,9 +13,6 @@ logger = logging.getLogger(__name__)
 # No hard file size limit. Large files are streamed line by line.
 # Individual turns that exceed the summary threshold get flagged.
 
-# Content block types to strip from assistant messages
-STRIP_CONTENT_TYPES = {"tool_use", "tool_result", "thinking"}
-
 # Regex to strip <system-reminder>...</system-reminder> blocks
 SYSTEM_REMINDER_RE = re.compile(
     r"<system-reminder>.*?</system-reminder>",

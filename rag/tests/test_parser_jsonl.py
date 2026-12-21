@@ -90,6 +90,21 @@ def test_tool_noise_never_reaches_the_text(tmp_path: Path) -> None:
     assert turns[0]["text"] == "User: go\n\nAssistant: Done."
 
 
+def test_only_text_blocks_of_a_message_are_kept(tmp_path: Path) -> None:
+    turns = _parse(tmp_path, [
+        _user("go"),
+        _assistant([
+            {"type": "thinking", "thinking": "SECRET-THOUGHT"},
+            _text("First."),
+            _tool_use(),
+            {"type": "tool_result", "tool_use_id": "t1", "content": "SECRET-OUTPUT"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "SECRET-IMAGE"}},
+            _text("Second."),
+        ]),
+    ])
+    assert turns[0]["text"] == "User: go\n\nAssistant: First.\nSecond."
+
+
 def test_turn_numbers_count_prompts_and_ids_follow(tmp_path: Path) -> None:
     turns = _parse(tmp_path, [
         _user("one"),
