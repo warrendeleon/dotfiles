@@ -102,3 +102,11 @@
 [user]
 	name = Warren de Leon
 	email = hi@warrendeleon.com
+[credential "https://github.com"]
+	helper = 
+	helper = !/opt/homebrew/bin/gh auth git-credential
+[credential "https://gist.github.com"]
+	helper = 
+	helper = !/opt/homebrew/bin/gh auth git-credential
+[includeIf "gitdir:~/Developer/news.co.uk/"]
+	path = ~/.gitconfig-newsuk
