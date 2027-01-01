@@ -10,6 +10,8 @@
 # ask anything until it ends.
 #
 # What it refuses (exit 2, reason on stderr):
+#   Main Fable    direct edits and shell work beyond quick inspection. The
+#                 worker has its own agent_id even on the parent transcript.
 #   Agent, Task   a launch with no `model` or no `effort`;
 #                 a second launch on Fable, or at an effort above high, in one
 #                 session. The first is mine to spend on the rare task Opus at high
@@ -27,16 +29,16 @@
 # It cannot judge whether the choice is right. It makes the choice explicit and puts
 # the table in front of the call, which is the step that was being skipped.
 set -uo pipefail
-input=$(cat)
 HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-INPUT="$input" HOOKS_DIR="$HOOKS_DIR" python3 - <<'PY'
+HOOKS_DIR="$HOOKS_DIR" python3 - 3<&0 <<'PY'
 import json, os, re, sys
 
 sys.path.insert(0, os.environ["HOOKS_DIR"])
 from lib_transcript import _records, human_turns
 
 try:
-    call = json.loads(os.environ["INPUT"])
+    with os.fdopen(3) as payload:
+        call = json.load(payload)
 except Exception:
     sys.exit(0)
 tool = call.get("tool_name", "")
@@ -62,11 +64,22 @@ def warren_named(pattern):
     return bool(turns) and bool(re.search(pattern, turns[-1], re.I))
 
 
+def requested_top_tier():
+    # Mentioning the coordinator's model is not a request for expensive workers.
+    return warren_named(
+        r"(?:^|[.!;]\s+)\s*(?:please\s+)?(?:ultrathink\b|"
+        r"(?:use|launch|spawn|run|assign|switch to)\s+(?:it with |an? |the )?"
+        r"(?:fable(?!\s+(?:as (?:the )?)?(?:lead|coordinator|orchestrator)\b)|xhigh|max(?:imum)? effort)\b)"
+    )
+
+
 def session_model():
     model = ""
     for rec in _records(transcript) or []:
         if rec.get("type") == "assistant" and not rec.get("isSidechain"):
-            model = (rec.get("message") or {}).get("model") or model
+            candidate = (rec.get("message") or {}).get("model")
+            if candidate and candidate != "<synthetic>":
+                model = candidate
     return model.lower()
 
 
@@ -99,15 +112,32 @@ def refuse(reason):
     sys.exit(2)
 
 
+def quick_check(command):
+    # Keep this list narrow. Compound commands and redirections go to the worker.
+    return re.fullmatch(
+        r"(?:pwd|date|ls(?: -[alh]+)?|git (?:status(?: --(?:short|porcelain))?|diff(?: --(?:stat|check|name-only))?|log -1(?: --oneline)?))",
+        command.strip(),
+    )
+
+
+worker = call.get("agent_id") or call.get("agent_transcript_path")
+implementation = tool in ("Write", "Edit", "MultiEdit", "NotebookEdit") or (
+    tool == "Bash" and not quick_check(inp.get("command") or "")
+)
+if implementation and not worker and "fable" in session_model():
+    if not warren_named(r"^\s*(?:no (?:sub)?agents|do (?:this|it) yourself|do not delegate|don['’]t delegate)(?:$|[.,!:])"):
+        refuse("Fable is coordinating. Delegate the change and its tests to a fresh agent. "
+               "Use Sonnet medium for routine implementation and request verification output.")
+
 if tool in ("Agent", "Task"):
     if (inp.get("subagent_type") or "") == "fork":
-        if "fable" in session_model() and not warren_named(r"\bfable\b|\bfork\b"):
+        if "fable" in session_model() and not warren_named(r"\b(?:fork (?:this|it)|use a fork)\b"):
             refuse("a fork inherits this session's model, which is Fable. Launch a fresh agent with a brief instead.")
         sys.exit(0)
-    missing = [f for f in ("model", "effort") if not inp.get(f)]
+    missing = [f for f in ("model", "effort") if str(inp.get(f) or "").strip().lower() in ("", "inherit")]
     if missing:
         refuse(f"this agent has no {' and no '.join(missing)}, so it would inherit the parent's at full cost.")
-    if top_tier(inp) and not warren_named(r"\b(fable|xhigh|max(imum)? effort|ultrathink)\b") and earlier_top_tier() >= 1:
+    if top_tier(inp) and not requested_top_tier() and earlier_top_tier() >= 1:
         refuse("this session has already spent its one launch on Fable or above high effort. Use Opus at high effort.")
     sys.exit(0)
 
@@ -125,7 +155,7 @@ if tool == "Workflow":
 
     in_args = any("fable" in v or v in ("xhigh", "max") for v in values(inp.get("args")) if len(v) < 40)
     in_script = re.search(r"""model:\s*['"][^'"]*fable|effort:\s*['"](xhigh|max)['"]""", str(inp.get("script") or ""), re.I)
-    if (in_args or in_script) and not warren_named(r"\b(fable|xhigh|max(imum)? effort|ultrathink)\b"):
+    if (in_args or in_script) and not requested_top_tier():
         refuse("this workflow would run its agents on Fable or above high effort. Leave the workflow's own models in place.")
     sys.exit(0)
 

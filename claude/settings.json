@@ -44,7 +44,7 @@
         ]
       },
       {
-        "matcher": "Agent|Task|Workflow|Bash",
+        "matcher": "^(Agent|Task|Workflow|Bash|Write|Edit|MultiEdit|NotebookEdit)$",
         "hooks": [
           {
             "type": "command",
