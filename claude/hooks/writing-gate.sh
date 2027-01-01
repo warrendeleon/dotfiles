@@ -18,6 +18,7 @@
 # The profiles are the rows of ~/.wiki/personal/writing/writing-guides.md; the surface
 # guide (Slack, Jira, email, decks) is where the formatting rules for that medium live.
 #
+# Document drafts also require a full Read of the /synthesise command.
 # An Edit to a file that already exists is let through on edit-doc-checklist.md alone
 # (plus slide-decks.md for a deck): the guides condensed one rule per line.
 #
@@ -29,7 +30,7 @@ set -uo pipefail
 input=$(cat)
 HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INPUT="$input" HOOKS_DIR="$HOOKS_DIR" GUIDES_DIR="${WRITING_GUIDES_DIR:-$HOME/.wiki/personal/writing}" python3 - <<'PY'
-import json, os, re, sys
+import glob, json, os, re, sys
 
 sys.path.insert(0, os.environ["HOOKS_DIR"])
 from lib_transcript import _records
@@ -41,6 +42,7 @@ except Exception:
 tool = call.get("tool_name", "")
 inp = call.get("tool_input", {}) or {}
 GUIDES = os.path.realpath(os.environ["GUIDES_DIR"])
+SYNTHESISE = os.path.realpath(os.path.join(os.environ["HOOKS_DIR"], "..", "commands", "synthesise.md"))
 HOME = os.path.expanduser("~")
 
 ROUTER = "writing-guides"
@@ -159,15 +161,47 @@ elif tool.startswith("mcp__"):
     surface = mcp_surface()
 else:
     surface = None
-if not surface:
+# /finish-doc writes an edit plan, then applies it through the local helper.
+finish = tool == "Bash" and re.search(r"""(?:^|[/\s])finish-doc\.py['"]?\s+revise(?:\s|$)""", inp.get("command", ""))
+if tool == "Write" and os.path.basename(inp.get("file_path", "")) in ("edit.json", "repair1.json", "repair2.json"):
+    try:
+        plan = json.loads(inp.get("content", ""))
+        finish = isinstance(plan, dict) and ("edits" in plan or "sections" in plan) and ("corrections" in plan or "synthesis" in plan)
+    except (ValueError, TypeError):
+        pass
+if not surface and not finish:
     sys.exit(0)
 
 # A subagent has its own transcript; the guides must be in its context, not the parent's.
-transcript = call.get("agent_transcript_path") or call.get("transcript_path") or ""
+# Its PreToolUse input carries the parent's transcript_path plus agent_id, and its
+# transcript sits at <parent without .jsonl>/subagents/agent-<agent_id>.jsonl.
+transcript = call.get("agent_transcript_path") or ""
+parent = call.get("transcript_path") or ""
+if not transcript and call.get("agent_id") and parent.endswith(".jsonl"):
+    own = f"{parent[:-6]}/subagents/agent-{call['agent_id']}.jsonl"
+    if os.path.isfile(own):
+        transcript = own
+    elif re.fullmatch(r"[a-zA-Z0-9_-]+", call["agent_id"]):
+        nested = glob.glob(glob.escape(os.path.dirname(own)) + "/workflows/*/" + os.path.basename(own))
+        if len(nested) == 1:
+            transcript = nested[0]
+    if finish and not transcript and os.path.basename(parent) != os.path.basename(own):
+        sys.stderr.write("Cannot verify the editor's own guide reads. Check the workflow transcript.\n")
+        sys.exit(2)
+transcript = transcript or parent
 read = set()
+pending = {}
 for rec in _records(transcript) or []:
     if rec.get("subtype") == "compact_boundary" or rec.get("isCompactSummary"):
         read.clear()
+        pending.clear()
+        continue
+    if finish and rec.get("type") == "user":
+        for block in (rec.get("message") or {}).get("content") or []:
+            if isinstance(block, dict) and block.get("type") == "tool_result":
+                path = pending.pop(block.get("tool_use_id"), None)
+                if path and not block.get("is_error") and block.get("content"):
+                    read.add(path)
         continue
     if rec.get("type") != "assistant":
         continue
@@ -178,12 +212,27 @@ for rec in _records(transcript) or []:
         if args.get("limit") or (args.get("offset") or 0) > 1:
             continue  # a partial read does not put the guide in context
         p = os.path.realpath(os.path.expanduser(args.get("file_path") or ""))
+        if finish:
+            if block.get("id"):
+                pending[block["id"]] = p
+            continue
+        if p == SYNTHESISE:
+            read.add(SYNTHESISE)
         if os.path.dirname(p) == GUIDES and p.endswith(".md"):
             read.add(os.path.basename(p)[:-3])
 
-missing = [g for g in PROFILES[surface] if g not in read]
-if not missing:
+if finish:
+    commands = os.path.dirname(SYNTHESISE)
+    required = [SYNTHESISE, os.path.join(GUIDES, "edit-doc-checklist.md"),
+                os.path.join(commands, "plain-words.md"), os.path.join(commands, "tighten.md")]
+    missing = [p for p in required if p not in read]
+    if missing:
+        sys.stderr.write("Before the edit, use Read in full on " + ", ".join(missing) +
+                         ". Apply /synthesise, then /plain-words and /tighten last before submitting the plan.\n")
+        sys.exit(2)
     sys.exit(0)
+
+missing = [g for g in PROFILES[surface] if g not in read]
 
 # An edit to a file that already exists may be made on the checklist, which condenses guides
 # 1, 2, 3, 5, 6 and 7 one rule per line (about 3,000 tokens against about 40,000 for the set).
@@ -195,12 +244,22 @@ small_edit = (
     and os.path.isfile(os.path.realpath(os.path.expanduser(inp.get("file_path") or "")))
 )
 if small_edit:
+    if not missing:
+        sys.exit(0)
     short = [CHECKLIST] + (["slide-decks"] if surface == "deck" else [])
     if all(g in read for g in short):
         sys.exit(0)
     missing = [g for g in short if g not in read]
 
-paths = "\n".join(f"  {GUIDES}/{g}.md" for g in missing)
+required = [os.path.join(GUIDES, g + ".md") for g in missing]
+draft = surface in ("prose", "deck") and not small_edit
+if draft and SYNTHESISE not in read:
+    required.append(SYNTHESISE)
+if not required:
+    sys.exit(0)
+paths = "\n".join(f"  {path}" for path in required)
+if draft:
+    paths += "\nApply /synthesise before drafting. Recheck the opening and supporting detail before retrying."
 sys.stderr.write(
     f"writing gate: this call writes {LABELS[surface]}, and the writing guides for it have not been read in this session"
     " (or not since its last compaction).\n"

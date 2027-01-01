@@ -63,6 +63,28 @@ const mid = { ...long, prepare: prep(3000), structure: structured(3010), conduct
 
 // ---------------------------------------------------------------- paths
 
+test('finish-doc synthesises in the first writer after backup and tests the opening after tightening', async () => {
+  const synthesisReader = 'a release manager deciding whether to ship'
+  for (const [answers, writer] of [[short, 'edit'], [mid, 'structure'], [long, 'structure']]) {
+    const { labels, prompts, result } = await runWith(answers, { target: '/tmp/report.md', synthesisReader })
+    assert.equal(result.clean, true)
+    assert.deepEqual(labels.slice(0, 2), ['prepare', writer])
+    assert.deepEqual(labels.slice(-3), ['cuts', 'tighten', 'check'])
+    assert.deepEqual(labels.filter(k => prompts[k].includes('/commands/synthesise.md')), [writer])
+    assert.ok(prompts[writer].includes(synthesisReader))
+    assert.match(prompts[writer], /apply \/synthesise[\s\S]+\n2\. Run/)
+    assert.match(prompts.tighten, /commands\/tighten\.md/)
+    assert.ok(prompts.check.includes(synthesisReader))
+    assert.match(prompts.check, /judge the opening on its own/)
+  }
+})
+
+test('standalone copy editing keeps its existing scope', async () => {
+  const { prompts } = await runWith(short)
+  assert.doesNotMatch(prompts.edit, /commands\/synthesise\.md/)
+  assert.doesNotMatch(prompts.check, /judge the opening on its own/)
+})
+
 test('a document under 2,500 words takes the short path: five agents, one writer, no reviewers', async () => {
   for (const words of [200, 1500, 2499]) {
     const { result, labels } = await runWith({ ...short, prepare: prep(words), edit: edited({ words_after: words + 10 }), tighten: tightened(words + 10, words - 20), check: checked(words - 20) })
@@ -129,7 +151,7 @@ test('args.models and args.efforts override one stage, on either path', async ()
 
 test('the stage agent carries the four tools and the two RAG tools, so the check can search the record', () => {
   const front = readFileSync(new URL('../agents/edit-doc-stage.md', import.meta.url), 'utf8').match(/^tools:\s*(.*)$/m)[1]
-  assert.deepEqual(front.split(/,\s*/), ['Bash', 'Read', 'Edit', 'Write', 'mcp__rag__search', 'mcp__rag__get_chunks'])
+  assert.deepEqual(front.split(/,\s*/), ['Bash', 'Read', 'Edit', 'Write', 'WebSearch', 'WebFetch', 'mcp__rag__search', 'mcp__rag__get_chunks'])
 })
 
 test('the tighten and words stages use the model and effort set in /tighten and /plain-words', () => {

@@ -118,7 +118,7 @@ test('a backup the judge could not confirm stops the run with nothing edited', a
 })
 
 test('nothing applied means no verifier, and a run with only questions is clean', async () => {
-  const { result, labels } = await runWith({ ...base, judge: judged({ applied: [], questions: [{ ref: 'O1', location: 'Objective 7', question: 'Which result stands for KR 4.5?', searched: ['rag: three session pages list it under next steps', 'wiki: undecided'] }] }) })
+  const { result, labels } = await runWith({ ...base, judge: judged({ applied: [], questions: [{ ref: 'O1', location: 'Objective 7', kind: 'decision', recommendation: 'Keep the earlier scope.', question: 'Which result stands for KR 4.5?', searched: ['rag: three session pages list it under next steps', 'wiki: undecided'] }] }) })
   assert.ok(!labels.includes('verify'))
   assert.equal(result.clean, true, result.reasons.join('; '))
   assert.equal(result.questions.length, 1)
@@ -206,6 +206,16 @@ test('a missing target is refused', async () => {
 
 test('the judge and verifier agents carry the RAG tools; the judge may edit, the verifier may only edit', () => {
   const tools = f => readFileSync(new URL(`../agents/${f}.md`, import.meta.url), 'utf8').match(/^tools:\s*(.*)$/m)[1].split(/,\s*/)
-  assert.deepEqual(tools('critique-judge'), ['Bash', 'Read', 'Edit', 'Write', 'mcp__rag__search', 'mcp__rag__get_chunks'])
-  assert.deepEqual(tools('critique-verifier'), ['Bash', 'Read', 'Edit', 'mcp__rag__search', 'mcp__rag__get_chunks'])
+  assert.deepEqual(tools('critique-judge'), ['Bash', 'Read', 'Edit', 'Write', 'WebSearch', 'WebFetch', 'mcp__rag__search', 'mcp__rag__get_chunks'])
+  assert.deepEqual(tools('critique-verifier'), ['Bash', 'Read', 'Edit', 'WebSearch', 'WebFetch', 'mcp__rag__search', 'mcp__rag__get_chunks'])
+})
+
+test('missing evidence stays a blocker instead of becoming an author decision', async () => {
+  const q = { ref: 'O1', location: 'Build', kind: 'blocker', question: 'No source', searched: ['logs unavailable'], recommendation: 'Replay the build.' }
+  for (const item of [q, { ...q, kind: 'decision', searched: [] }, { ...q, kind: 'decision', recommendation: '' }]) {
+    const { result } = await runWith({ ...base, judge: judged({ applied: [], questions: [item] }) })
+    assert.equal(result.clean, false)
+    assert.deepEqual(result.questions, [])
+    assert.deepEqual(result.blockers, [item])
+  }
 })
