@@ -262,6 +262,35 @@ Never run node tools/gen-signing-keys.mjs, node tools/build-cdn.mjs or node tool
 - Edit by hand with exact-string edits. Never mass-replace by script.
 - After editing: cd into the target\'s directory and run python3 build.py, then pdfinfo on the PDF it names, and report the output. Never open the file in a browser window and never publish or send anything.`,
   },
+  plan: {
+    name: 'plan drawn from source documents',
+    sources: `
+- The target is a Markdown plan (for a deck, a document or a piece of work) written for colleagues to comment on. The deliverable is all of its text: headings, bullets, tables and status lines.
+- The sources of truth are the files args.notes names, in the repository at args.repo. Read each one in full from disk before judging a claim that rests on it; where the notes name a git ref, read with git show <ref>:<path>. Nothing is taken from memory or from another repository.
+- The plan describes things that do not exist yet (slides, steps, a proposal). Such a statement is checked against what the sources say is agreed, proposed or open, never against a live system.
+- The brief the plan must meet is in args.notes, and the author's decisions are in args.decisions. Both come from the author and are not under review.
+- Writing conventions: ~/.wiki/personal/writing/writing-guides.md and the guides it numbers 1, 2, 3, 6 and 7 in ~/.wiki/personal/writing/.`,
+    oracles: `
+1. python3 $HOME/Developer/dotfiles/claude/hooks/writing-lint.py <target> for each target; report the whole output. A hit is a pointer, so read its sentence and report it only if the guide's rule is broken there.
+2. Em-dash sweep: every U+2014 in a target is a failure.
+3. Links and paths: every relative path the target names must exist under args.repo; every github.com link must resolve (gh api for a file, gh pr view for a pull request). Report each with its result. Never open a link in a browser.
+4. Numbering: list every numbered heading of each target in order and report a gap or a repeat; every count the target states about itself (so many slides, steps, questions or changes) must equal the number of items listed; every reference to a numbered item ("slide 9", "step 3") must name an item that exists and holds what the sentence says it holds.
+5. Identifiers: list every identifier the target cites from the sources (a decision number, a ticket key, a section or appendix name) and, beside each, the source line that defines it, quoted. An identifier with no defining line in the sources is a failure.`,
+    claimTypes: [
+      { key: 'facts', brief: 'Every statement about how something works, where it is hosted or cached, what a page, server or file holds, what was found, what a name or function is called, who owns or does what, and what will change or stay the same. For each, quote the source line that supports it, with its file and line number, or report it. A fact the sources give must be stated as they give it, at the strength they give it. A statement the sources do not give is wrong unless the plan marks it as a proposal, an assumption or an open point. A simplification for the stated audience that loses no fact is not a finding; one that would leave the reader with a different picture of the mechanism is.' },
+      { key: 'status', brief: 'Every identifier cited from the sources (decision numbers above all) and every status word beside it (agreed, proposed, open, accepted). For each: open the defining row or section, confirm it is the one that supports the content it is cited for, and confirm the status is the one the source gives. A row whose status is split (one part agreed, another proposed) must be cited for the part the plan relies on. A plan statement presented as settled that the sources list as proposed or open is wrong, and so is the reverse. Also list every statement in the plan that rests on a decision and carries no status, and report it as unsupported.' },
+      { key: 'brief', brief: 'The brief in args.notes and each author decision in args.decisions, clause by clause, against the plan: quote where the plan meets each clause, or report the breach. Then consistency: the same fact stated in more than one place must agree (a count against its list, one item against another item that describes the same mechanism, a cross-reference against its target, a summary against its sections, the list of things still to decide against the items that point at it). Build a table of every recurring fact and report each pair that disagrees.' },
+      { key: 'style', brief: 'Every sentence against ~/.wiki/personal/writing/writing-guides.md and the guides it numbers 1, 2, 3, 6 and 7. Check at least: the subject first; no personified abstraction; no decorative tail; no restated point; the avoid-list words, expressions and idioms by the judgement clause; near-zero em-dashes; British English spelling; an acronym spelt out on first use; hedged non-absolutes; no "not X but Y" or "rather than" contrast; bold only as a skim anchor; a term a reader outside the team would not know, used with no gloss. Quote each violating sentence with the guide and the rule it breaks. A choice of words that breaks no stated rule is not a finding.' },
+    ],
+    rules: `
+- Edit only the targets. Never edit a source file, and never commit, push, publish or send anything from this loop.
+- Keep the author's structure: the order, number and titles of the items, and every decision in args.decisions. A cut, an added item or a changed decision is a finding for the author, not an edit.
+- A fact the sources give is corrected to what they say, at the strength they say it. A fact the sources do not give is marked as a proposal or an open point where the plan can carry that honestly; otherwise it is returned under skipped for the author.
+- A status is corrected to the one its source gives. Never drop a status to make a finding go away.
+- British English, plain words, the avoid-list by the judgement clause, near-zero em-dashes, no "not X but Y" contrasts.
+- Edit by hand with exact-string edits. Never mass-replace by script.
+- After editing, run python3 $HOME/Developer/dotfiles/claude/hooks/writing-lint.py on each target and report its output.`,
+  },
 
 }
 

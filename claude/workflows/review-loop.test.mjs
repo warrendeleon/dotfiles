@@ -146,6 +146,32 @@ test('the companion profile runs the suites, reads the diff five ways and gates 
   assert.match(prompts['gate r1'], /every file the change touches, in full/)
 })
 
+// 14 Dec 2026: the loop gained a plan profile, for a plan checked against the source documents
+// its notes name. It has no build and no gate: the oracle lints and checks the plan's own
+// numbering, and the critics read facts, statuses, the brief and the style.
+test('the plan profile checks facts, statuses, the brief and the style, with no gate', async () => {
+  const prompts = {}
+  const agent = async (prompt, opts) => {
+    const label = opts.label || ''
+    prompts[label] = prompt
+    if (label.startsWith('oracles')) return { ran: [{ command: 'writing-lint.py', exit: 0, summary: '0 hits' }], failures: [] }
+    if (label.startsWith('discover')) return { claims_checked: 3, findings: [], ledger: [{ claim: 'x', location: 'plan.md:1', check: 'read' }] }
+    if (label === 'receipt') return { path: '/tmp/receipt.json', written: true, note: '' }
+    throw new Error(`unexpected agent ${label}`)
+  }
+  const args = { profile: 'plan', targets: ['/tmp/plan.md'], repo: '/tmp/repo', notes: 'SOURCES: docs/a.md' }
+  const result = await run(agent, parallel, pipeline, () => {}, () => {}, args,
+    { total: null, spent: () => 0, remaining: () => Infinity })
+  assert.equal(result.clean, true)
+  assert.match(prompts['oracles r1'], /writing-lint\.py/)
+  for (const k of ['facts', 'status', 'brief', 'style']) {
+    assert.ok(prompts[`discover:${k} r1`], `critic ${k} ran`)
+    assert.match(prompts[`discover:${k} r1`], /SOURCES: docs\/a\.md/)
+  }
+  assert.match(prompts['discover:status r1'], /agreed, proposed, open/)
+  assert.equal(prompts['gate r1'], undefined)
+})
+
 // 4 Oct 2026, post 17's English: a discovery round raised 56 fixable findings and the cap
 // confirmed 16. The other 40 were only dropped from "seen" so a critic could raise them again,
 // but the re-check rounds read only the edited passages, so none of the 40 was ever ruled on.
