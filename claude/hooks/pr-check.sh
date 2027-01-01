@@ -42,6 +42,7 @@ fi
 diff_file=$(mktemp)
 trap 'rm -f "$diff_file"' EXIT
 printf '%s\n' "$diff" > "$diff_file"
+python3 -B "$DIR/pr_sweep_checks.py" "$repo" "$pr" "$diff_file" "${files[@]}"
 DIFF_FILE="$diff_file" python3 - "${files[@]}" <<'PY'
 import os, re, sys
 # lines the pull request added or changed, per file, from the unified diff

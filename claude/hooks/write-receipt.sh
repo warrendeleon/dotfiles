@@ -29,7 +29,7 @@ mkdir -p "$dir"
 find "$dir" -name '*.json' -type f -mtime +30 -delete 2>/dev/null || true
 
 PROFILE="$profile" CLEAN="$clean" HISTORY="$history" DIR="$dir" python3 - "${paths[@]}" <<'PY'
-import hashlib, json, os, sys, datetime, re
+import hashlib, json, os, sys, datetime, re, tempfile
 
 targets = []
 for p in sys.argv[1:]:
@@ -60,8 +60,9 @@ else:
 
 now = datetime.datetime.now().astimezone()
 slug = re.sub(r"[^a-z0-9]+", "-", os.path.basename(targets[0]["path"]).lower()).strip("-")[:40]
-out = os.path.join(os.environ["DIR"], f"{now.strftime('%Y%m%dT%H%M%S')}-{slug}.json")
-json.dump({
+# Concurrent sweep lanes all use payload.json. Publish each receipt atomically.
+prefix = f"{now.strftime('%Y%m%dT%H%M%S%f')}-{slug}-"
+receipt = {
     "when": now.isoformat(timespec="seconds"),
     "profile": os.environ["PROFILE"],
     "clean": clean,
@@ -69,7 +70,11 @@ json.dump({
     "history": history,
     "targets": targets,
     "note": note,
-}, open(out, "w"), indent=2)
+}
+with tempfile.NamedTemporaryFile("w", dir=os.environ["DIR"], prefix=prefix, delete=False) as tmp:
+    json.dump(receipt, tmp, indent=2)
+out = tmp.name + ".json"
+os.replace(tmp.name, out)
 print(out)
 if not clean:
     print(f"write-receipt: receipt is NOT clean ({note or 'clean=false'})", file=sys.stderr)

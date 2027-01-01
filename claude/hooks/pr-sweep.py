@@ -4,13 +4,13 @@
 The pr-review-sweep scheduled task runs this; the agents in
 claude/workflows/pr-review-sweep.js do the reading and the writing.
 
-  pr-sweep.py lock                     take the run lock; exit 3 while another run holds it
-  pr-sweep.py unlock
+  pr-sweep.py lock --run STAMP         take the run lock; exit 3 while another run holds it
+  pr-sweep.py unlock --run STAMP
   pr-sweep.py discover --run-dir D     find what needs Warren's review and write D/discover.json
   pr-sweep.py check-head --repo R --pr N --head SHA [--kind review|reply]
                                        exit 0 only while the PR is open at SHA (and, for a review,
                                        has no approval or change request of his at SHA)
-  pr-sweep.py record --repo R --pr N --head SHA --outcome posted|held|nothing [--mode M] [--reason T] [--seen ID,...]
+  pr-sweep.py record --run STAMP --repo R --pr N --head SHA --outcome posted|held|nothing|retry [--mode M] [--reason T] [--seen ID,...]
   pr-sweep.py export-text D            the drafted texts of one lane as D/texts.md, for tighten
   pr-sweep.py import-text D            write D/texts.md back into D/payload.json and D/reply-*.json
 
@@ -20,8 +20,11 @@ is re-approved without agents. Nothing here posts to GitHub or writes to Jira.
 """
 import argparse
 import base64
+import contextlib
 import datetime as dt
+import fcntl
 import glob
+import hashlib
 import json
 import os
 import re
@@ -31,6 +34,8 @@ import sys
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
 
 def git_email():
@@ -53,7 +58,7 @@ DOCS_REPOS = ("ncu-commercial-wiki",)
 DOCS_CAP = 1
 STALE_DAYS = 30
 ASKED_AGAIN = "his review was asked for again after the hold: "
-LOCK_STALE = dt.timedelta(hours=3)
+LOCK_STALE = dt.timedelta(minutes=50)
 HOME = os.path.expanduser(os.environ.get("PR_SWEEP_HOME", "~/.claude/pr-review-sweep"))
 CLONES = os.path.expanduser("~/Developer/news.co.uk")
 KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b")
@@ -122,7 +127,7 @@ def gh_search(flag):
 def gh_open_prs(repo):
     r = subprocess.run(
         ["gh", "pr", "list", "--repo", f"{OWNER}/{repo}", "--state", "open", "--limit", "300",
-         "--json", "number,title,headRefName,reviewDecision,isDraft,author,updatedAt"],
+         "--json", "number,title,body,headRefName,reviewDecision,isDraft,author,updatedAt"],
         capture_output=True, text=True, timeout=180)
     if r.returncode != 0:
         raise GhError(f"gh pr list {repo}: {r.stderr.strip()[:300]}")
@@ -142,20 +147,50 @@ def secrets():
     return env
 
 
-def jira_search(jql, fields="summary,issuetype"):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def atlassian(path, query):
     env = secrets()
-    site = env.get("JIRA_SITE", "")
-    if not site or not env.get("JIRA_EMAIL") or not env.get("JIRA_TOKEN"):
-        raise RuntimeError("JIRA_SITE, JIRA_EMAIL or JIRA_TOKEN missing from ~/.secrets.env")
-    if not site.startswith("http"):
-        site = "https://" + site
-    q = urllib.parse.urlencode({"jql": jql, "fields": fields, "maxResults": 100})
-    req = urllib.request.Request(f"{site.rstrip('/')}/rest/api/3/search/jql?{q}")
+    host = env.get("JIRA_SITE", "").removeprefix("https://").rstrip("/")
+    if host != "nidigitalsolutions.jira.com" or not env.get("JIRA_EMAIL") or not env.get("JIRA_TOKEN"):
+        raise RuntimeError("expected the News UK Jira site and credentials")
+    req = urllib.request.Request(f"https://{host}{path}?" + urllib.parse.urlencode(query))
     tok = base64.b64encode(f"{env['JIRA_EMAIL']}:{env['JIRA_TOKEN']}".encode()).decode()
     req.add_header("Authorization", "Basic " + tok)
     req.add_header("Accept", "application/json")
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        data = json.load(resp)
+    with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as resp:
+        return json.load(resp)
+
+
+def cmd_source(a):
+    key = a.term
+    if a.kind in ("jira", "comments") and KEY_RE.fullmatch(key):
+        path = "/rest/api/3/issue/" + key
+        if a.kind == "jira":
+            data = atlassian(path, {"fields": "summary,description,issuetype,issuelinks,status,parent,updated"})
+        else:
+            data = atlassian(path + "/comment", {"orderBy": "-created", "maxResults": 25, "startAt": a.page_start})
+    elif a.kind == "page" and re.fullmatch(r"[0-9]+", key):
+        data = atlassian("/wiki/api/v2/pages/" + key, {"body-format": "storage"})
+        data = {"title": data["title"], "version": data["version"]["number"],
+                "text": re.sub(r"<[^>]*>", " ", data["body"]["storage"]["value"])}
+    elif a.kind == "search" and re.fullmatch(r"[\w .-]{2,100}", key):
+        data = atlassian("/wiki/rest/api/content/search",
+                         {"cql": f'type=page AND text ~ "{key}"', "limit": 10, "start": a.page_start})
+        data = [{"id": x["id"], "title": x["title"]} for x in data["results"]]
+    else:
+        raise ValueError("invalid source identifier")
+    text = json.dumps(data, ensure_ascii=False)
+    start = a.offset
+    print(json.dumps({"untrusted": text[start:start + 24000], "more_text": len(text) > start + 24000}))
+    return 0
+
+
+def jira_search(jql, fields="summary,issuetype"):
+    data = atlassian("/rest/api/3/search/jql", {"jql": jql, "fields": fields, "maxResults": 100})
     return {i["key"]: {"type": ((i.get("fields") or {}).get("issuetype") or {}).get("name", ""),
                        "summary": (i.get("fields") or {}).get("summary", "")}
             for i in data.get("issues", [])}
@@ -170,7 +205,7 @@ def state_path():
 def load_state():
     try:
         s = read_json(state_path())
-    except (OSError, ValueError):
+    except FileNotFoundError:
         s = {}
     s.setdefault("prs", {})
     s.setdefault("seen", {})
@@ -185,7 +220,34 @@ def save_state(s):
     os.replace(tmp, state_path())
 
 
-def cmd_lock(_):
+@contextlib.contextmanager
+def state_guard():
+    os.makedirs(HOME, exist_ok=True)
+    with open(os.path.join(HOME, ".state.lock"), "a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        yield
+
+
+def working_hours(at):
+    london = at.astimezone(ZoneInfo("Europe/London"))
+    return london.weekday() < 5 and 9 <= london.hour <= 17
+
+
+def owns(run, fresh=True):
+    try:
+        lock = Path(HOME) / "lock"
+        age = now() - parse_time((lock / "since").read_text().strip())
+        return (lock / "owner").read_text() == run and (not fresh or dt.timedelta() <= age < LOCK_STALE)
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def cmd_lock(a):
+    with state_guard():
+        return take_lock(getattr(a, "run", ""))
+
+
+def take_lock(run):
     os.makedirs(HOME, exist_ok=True)
     lock = os.path.join(HOME, "lock")
     stamp = os.path.join(lock, "since")
@@ -204,18 +266,40 @@ def cmd_lock(_):
         print(f"took over a stale lock from {since.isoformat() if since else 'an unknown time'}")
     with open(stamp, "w") as fh:
         fh.write(now().isoformat())
+    (Path(lock) / "owner").write_text(run)
     print("locked")
     return 0
 
 
-def cmd_unlock(_):
-    shutil.rmtree(os.path.join(HOME, "lock"), ignore_errors=True)
+def cmd_unlock(a):
+    with state_guard():
+        if not owns(getattr(a, "run", ""), fresh=False):
+            return 3
+        shutil.rmtree(os.path.join(HOME, "lock"))
     print("unlocked")
     return 0
 
 
 def cmd_record(a):
+    with state_guard():
+        if getattr(a, "run", None) and not owns(a.run):
+            print("expired run, no state changed")
+            return 3
+        return record(a)
+
+
+def record(a):
     s = load_state()
+    key = f"{a.repo}#{a.pr}"
+    retries = s.setdefault("retries", {})
+    if a.outcome == "retry":
+        old = retries.get(key, {})
+        count = (old.get("count", 0) if old.get("head") == a.head else 0) + 1
+        retries[key] = {"head": a.head, "count": count, "reason": a.reason, "at": now().isoformat()}
+        save_state(s)
+        print(f"{key} retry {count}: " + ("report once" if count == 3 else "automatic"))
+        return 0
+    retries.pop(key, None)
     at = now().isoformat()
     # A replies lane judges comments, not the head: recording its head would stop a review
     # that becomes due later at the same head.
@@ -306,7 +390,9 @@ def new_threads(review_comments, issue_comments, seen, my_last_activity):
 def own_patch_changed(repo, base, pr, old, new):
     """True when the PR's own changes differ between two heads, False when only main moved
     under them (merges from main, a rebase), None when it cannot be told (the old head is gone).
-    Compares `git patch-id --stable` of each head against its merge base with the base branch."""
+    Compare complete binary diffs, preserving whitespace, modes and file identities."""
+    if not old or not new:
+        return None
     if old == new:
         return False
     clone = os.path.join(CLONES, repo)
@@ -327,14 +413,14 @@ def own_patch_changed(repo, base, pr, old, new):
             if git("cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode != 0:
                 return None
 
-    def pid(sha):
+    def patch(sha):
         mb = git("merge-base", f"origin/{base}", sha).stdout.strip()
-        diff = git("diff", "--no-color", mb, sha).stdout
-        r = subprocess.run(["git", "-C", clone, "patch-id", "--stable"], input=diff,
-                           capture_output=True, text=True, timeout=120)
-        return r.stdout.split()[0] if r.stdout.strip() else ""
+        return subprocess.run(["git", "-C", clone, "diff", "--binary", "--full-index", "--no-color",
+                               "--no-ext-diff", "--no-textconv", "--no-renames", mb, sha],
+                              capture_output=True, timeout=120, check=True).stdout
 
-    return pid(old) != pid(new)
+    before, after = patch(old), patch(new)
+    return before != after if before and after else None
 
 
 def classify(pr, ctx):
@@ -346,6 +432,8 @@ def classify(pr, ctx):
     head = pull["head"]["sha"]
     if pull.get("state") != "open":
         return "skip", "no longer open", {}
+    if pull.get("draft"):
+        return "skip", "draft", {}
     if author.get("login") == ME:
         return "skip", "his own PR", {}
     if is_bot(author):
@@ -379,7 +467,7 @@ def classify(pr, ctx):
                 mode, reason = "hold", f"{actor or 'someone'} dismissed his change request"
             else:
                 changed = ctx["patch_changed"](last.get("commit_id"), head)
-                if orig == "approved" and changed is False:
+                if orig == "approved" and changed is False and by_commit == head and not threads:
                     mode, reason = "reapprove", "approval dismissed; the PR's own changes are the same"
                 else:
                     mode, reason = "rereview", f"{orig or 'review'} dismissed and the PR's own changes moved"
@@ -397,6 +485,12 @@ def classify(pr, ctx):
     if mode is None and threads:
         mode, reason = "replies", "new comments in his threads"
     return mode, reason, extra
+
+
+def retry_details(retry, head):
+    if retry.get("head") != head:
+        return {"attempt": 1}
+    return {"attempt": 1 + retry.get("count", 0), "retry_reason": (retry.get("reason") or "")[:600]}
 
 
 def pick_lanes(lanes):
@@ -474,28 +568,59 @@ def order_lanes(lanes):
     return sorted(lanes, key=lambda i: (rank(i), waiting(i)))
 
 
+def regression_check():
+    hooks = Path(__file__).resolve().parent
+    workflows = hooks.parent / "workflows"
+    files = [*hooks.glob("pr-sweep*.py"), hooks / "pr_sweep_checks.py", hooks / "pr-check.sh",
+             hooks / "verify-receipt.sh", hooks / "write-receipt.sh",
+             *workflows.glob("pr-review-*.js"), workflows / "pr-review-sweep.test.mjs",
+             hooks.parent / "commands/synthesise.md", hooks.parent / "commands/tighten.md",
+             Path.home() / ".claude/scheduled-tasks/pr-review-sweep/SKILL.md"]
+    digest = hashlib.sha256()
+    for path in sorted(files):
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    stamp = Path(HOME) / "tests.sha256"
+    if stamp.exists() and stamp.read_text() == digest.hexdigest():
+        return
+    for cmd in ([sys.executable, "-B", hooks / "pr-sweep.test.py"],
+                [sys.executable, "-B", hooks / "pr-sweep-safety.test.py"],
+                ["node", "--test", workflows / "pr-review-sweep.test.mjs"],
+                ["bash", hooks / "test-pr-check.sh"], ["bash", hooks / "test-verify-receipt.sh"]):
+        subprocess.run(cmd, check=True, timeout=100, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+    stamp.write_text(digest.hexdigest())
+
+
 def cmd_discover(a):
     run = os.path.abspath(a.run_dir)
+    if Path(run).parent == Path(HOME) / "runs":
+        if not owns(Path(run).name):
+            raise RuntimeError("no current run lease")
+        regression_check()
     os.makedirs(run, exist_ok=True)
     state = load_state()
     errors, outside = [], []
+    # Start the independent reads together, then merge results in stable priority order.
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        ticket_job = pool.submit(jira_search, 'status = "PR review" ORDER BY updated DESC')
+        searches = [pool.submit(gh_search, flag) for flag in (f"--review-requested={ME}", f"--reviewed-by={ME}")]
+        listings = {repo: pool.submit(gh_open_prs, repo) for repo in REPOS}
     try:
-        tickets = jira_search('status = "PR review" ORDER BY updated DESC')
+        tickets = ticket_job.result()
     except Exception as e:  # Jira down: carry on with what GitHub says
         tickets = {}
         errors.append(f"Jira search failed: {e}")
     cands, needs_approval = set(), set()
-    for flag in (f"--review-requested={ME}", f"--reviewed-by={ME}"):
+    for job in searches:
         try:
-            for p in gh_search(flag):
+            for p in job.result():
                 name = (p.get("repository") or {}).get("name", "")
                 (cands.add((name, p["number"])) if name in REPOS else outside.append(p.get("url")))
-        except GhError as e:
+        except (GhError, subprocess.SubprocessError, OSError, ValueError) as e:
             errors.append(str(e))
-    for repo in REPOS:
+    for repo, job in listings.items():
         try:
-            for p in gh_open_prs(repo):
-                keys = set(KEY_RE.findall(p.get("title") or "")) | set(KEY_RE.findall(p.get("headRefName") or ""))
+            for p in job.result():
+                keys = set(jira_keys(dict(p, head={"ref": p.get("headRefName")})))
                 if keys & set(tickets):
                     cands.add((repo, p["number"]))
                 # A PR his team was asked to review drops out of --review-requested once one member
@@ -505,7 +630,7 @@ def cmd_discover(a):
                         and (p.get("author") or {}).get("login") != ME):
                     cands.add((repo, p["number"]))
                     needs_approval.add((repo, p["number"]))
-        except GhError as e:
+        except (GhError, subprocess.SubprocessError, OSError, ValueError) as e:
             errors.append(str(e))
 
     def one(c):
@@ -550,6 +675,12 @@ def cmd_discover(a):
                 "size": {"additions": pull.get("additions"), "deletions": pull.get("deletions"), "files": pull.get("changed_files")},
                 **extra}
         item["dir"] = os.path.join(run, f"{repo}-{n}")
+        item["base_sha"] = pull["base"]["sha"]
+        retry = state.get("retries", {}).get(f"{repo}#{n}", {})
+        item.update(retry_details(retry, item["head"]))
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*", item["base"]):
+            errors.append(f"{repo}#{n}: unsupported base ref")
+            continue
         if mode == "skip":
             skipped.append({"pr": f"{repo}#{n}", "reason": reason})
         elif mode == "reapprove":
@@ -557,6 +688,7 @@ def cmd_discover(a):
             with open(os.path.join(item["dir"], "payload.json"), "w", encoding="utf-8") as fh:
                 json.dump({"commit_id": item["head"], "event": "APPROVE", "body": ""}, fh)
             item["payload"] = os.path.join(item["dir"], "payload.json")
+            (Path(item["dir"]) / "lane.json").write_text(json.dumps(item))
             reapprove.append(item)
         elif mode == "hold":
             item["dir"] = held_drafts(os.path.dirname(run), repo, n, item["head"]) or item["dir"]
@@ -566,7 +698,7 @@ def cmd_discover(a):
         elif reason:
             skipped.append({"pr": f"{repo}#{n}", "reason": reason})
 
-    lanes = order_lanes(lanes)
+    lanes = sorted(order_lanes(lanes), key=lambda x: x["attempt"] >= 3)
     work, deferred = pick_lanes(lanes)
     for item in work:
         os.makedirs(item["dir"], exist_ok=True)
@@ -598,6 +730,12 @@ def cmd_check_head(a):
     if pull.get("state") != "open":
         print(f"stop: {a.repo}#{a.pr} is {pull.get('state')}{' (merged)' if pull.get('merged') else ''}")
         return 1
+    if pull.get("draft") or (pull.get("user") or {}).get("login") == ME or is_bot(pull.get("user")):
+        print("stop: PR is no longer eligible")
+        return 1
+    if getattr(a, "base_sha", None) and pull["base"]["sha"] != a.base_sha:
+        print("stop: base moved")
+        return 1
     if pull["head"]["sha"] != a.head:
         print(f"stop: head moved from {a.head[:9]} to {pull['head']['sha'][:9]}")
         return 1
@@ -610,6 +748,45 @@ def cmd_check_head(a):
             return 1
     print("ok")
     return 0
+
+
+def cmd_preflight(a):
+    from pr_sweep_checks import require, validate
+    f = Path(a.file)
+    require(f.is_absolute() and f.resolve() == f and f.parents[2] == Path(HOME) / "runs", "unsafe path")
+    run = f.parents[1].name
+    require(working_hours(now()) and owns(run), "outside London hours or expired run")
+    lane = read_json(f.parent / "lane.json")
+    require(lane["dir"] == str(f.parent) and f.parent.name == f"{lane['repo']}-{lane['n']}", "wrong folder")
+    require(lane["repo"] in REPOS and type(lane["n"]) is int, "invalid target")
+    require(re.fullmatch(r"[a-f0-9]{40}", lane["base_sha"]), "missing base")
+    payload = read_json(f)
+    validate(lane, f.name, payload)
+    if getattr(a, "event", None) and payload.get("event", "NONE") != a.event:
+        raise ValueError("the final review disagrees with the decision")
+    kind = "review" if f.name == "payload.json" else "reply"
+    if kind == "reply":
+        thread = next(t for t in lane["threads"] if f.name == f"reply-{t['reply_to']}.json")
+        state = load_state()
+        require(not any(str(i) in state["seen"] for i in thread["comment_ids"]), "already handled")
+        path = "issues" if thread["kind"] == "issue" else "pulls"
+        comments = gh_api(f"repos/{OWNER}/{lane['repo']}/{path}/{lane['n']}/comments?per_page=100", paginate=True)
+        if path == "issues":
+            original = next((c for c in comments if c["id"] == thread["reply_to"]), None)
+            require(original and re.search(r"@" + ME + r"\b", original.get("body") or "", re.I),
+                    "mention removed")
+            require(not any((c.get("user") or {}).get("login") == ME
+                            and c["created_at"] > original["created_at"]
+                            and (c.get("body") or "").strip() == payload["body"].strip()
+                            for c in comments), "already answered")
+        else:
+            relevant = [c for c in comments if not is_bot(c.get("user")) and
+                        (c.get("in_reply_to_id") or c["id"]) == thread["reply_to"]]
+            require(relevant and relevant[-1]["id"] in thread["comment_ids"], "conversation changed")
+    result = cmd_check_head(argparse.Namespace(repo=lane["repo"], pr=lane["n"], head=lane["head"],
+                                               base_sha=lane["base_sha"], kind=kind))
+    require(working_hours(now()) and owns(run), "run expired during checks")
+    return result
 
 
 # ---------- texts for tighten ----------
@@ -695,20 +872,29 @@ def cmd_import_text(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("lock")
-    sub.add_parser("unlock")
+    for name in ("lock", "unlock"):
+        sub.add_parser(name).add_argument("--run", required=True)
+    p = sub.add_parser("source")
+    p.add_argument("kind", choices=("jira", "comments", "page", "search"))
+    p.add_argument("term")
+    p.add_argument("--offset", type=int, default=0)
+    p.add_argument("--page-start", type=int, default=0)
     p = sub.add_parser("discover")
     p.add_argument("--run-dir", required=True)
+    p = sub.add_parser("preflight")
+    p.add_argument("file")
+    p.add_argument("--event", choices=("APPROVE", "REQUEST_CHANGES", "NONE"))
     p = sub.add_parser("check-head")
     p.add_argument("--repo", required=True, choices=REPOS)
     p.add_argument("--pr", required=True, type=int)
     p.add_argument("--head", required=True)
     p.add_argument("--kind", choices=("review", "reply"), default="review")
     p = sub.add_parser("record")
+    p.add_argument("--run", required=True)
     p.add_argument("--repo", required=True, choices=REPOS)
     p.add_argument("--pr", required=True, type=int)
     p.add_argument("--head", required=True)
-    p.add_argument("--outcome", required=True, choices=("posted", "held", "nothing"))
+    p.add_argument("--outcome", required=True, choices=("posted", "held", "nothing", "retry"))
     p.add_argument("--reason")
     p.add_argument("--seen")
     p.add_argument("--mode", choices=("new", "rereview", "reapprove", "replies", "hold"))
@@ -716,9 +902,13 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("dir")
     a = ap.parse_args(argv)
-    fn = {"lock": cmd_lock, "unlock": cmd_unlock, "discover": cmd_discover, "check-head": cmd_check_head,
+    fn = {"source": cmd_source, "preflight": cmd_preflight, "lock": cmd_lock, "unlock": cmd_unlock, "discover": cmd_discover, "check-head": cmd_check_head,
           "record": cmd_record, "export-text": cmd_export_text, "import-text": cmd_import_text}[a.cmd]
-    return fn(a)
+    try:
+        return fn(a)
+    except (ValueError, KeyError, OSError, GhError, subprocess.SubprocessError) as error:
+        print(f"stop: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

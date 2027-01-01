@@ -38,6 +38,10 @@ check copy-into-drive      deny  "cp $TMP/drafts/other.md $DRIVE/"
 check copy-receipted-drive allow "cp $TMP/drafts/review.md $DRIVE/"
 # 26 Oct 2026: a copy out of Drive was refused as an unreceipted deliverable.
 check copy-out-of-drive    allow "cp -n $DRIVE/policy.pdf $TMP/elsewhere/ && ls -l $TMP/elsewhere/policy.pdf"
+# 13 Nov 2026: the refusal told the assistant to run the review loop, and it did, unasked.
+msg=$(python3 -c 'import json,sys;print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1]},"cwd":sys.argv[2]}))' "$API --input $TMP/drafts/other.md" "$TMP/elsewhere" \
+  | HOME="$TMP/home" "$DIR/verify-receipt.sh" 2>&1 > /dev/null)
+if grep -q "Ask Warren" <<< "$msg" && ! grep -q "^Run the review-loop" <<< "$msg"; then echo "ok   refusal-asks-first"; else echo "FAIL refusal-asks-first: $msg"; fails=$((fails + 1)); fi
 echo "Changed" >> "$TMP/drafts/review.md"
 check stale-receipt        deny  "$API --input $TMP/drafts/review.md"
 
