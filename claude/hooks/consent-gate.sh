@@ -83,6 +83,11 @@ def classify():
         return None
     if MCP_LOCAL.match(tool) or MCP_LOCAL_TOOLS.search(tool):
         return None
+    # Composio's remote shell and workbench run arbitrary code on a machine that holds
+    # his connected accounts, so neither the name nor the input can show a read. They
+    # passed with no check until 31 Dec 2026, because their names carry no write verb.
+    if re.search(r"__COMPOSIO_REMOTE_(BASH_TOOL|WORKBENCH)$", tool):
+        return f"remote code execution through Composio ({tool})"
     name = tool.rsplit("__", 1)[-1]
     if tool.startswith("mcp__airmail__"):
         return f"an outward email/calendar action ({name})" if name in AIRMAIL_OUTWARD else None
@@ -180,7 +185,8 @@ WINDOW = 8
 # given, which is its own failure (10 Sep). Keep the list plain and additive.
 # "Create the PR first" was refused on 23 Sep because create/open/raise were missing,
 # and "Close PR ... unassign ... move it" on 28 Sep for close/move/unassign.
-GO = (r"(post|send|publish|push|deploy|release|submit|merge|comment it|reply to|resolve|create|open|raise|close|move|unassign"
+# "You just need to bring them to sprint 4" was refused on 12 Nov 2026 (SCB-6580/6585) for lack of bring.
+GO = (r"(post|send|publish|push|deploy|release|submit|merge|comment it|reply to|resolve|create|open|raise|close|move|unassign|bring"
       r"|go ahead|go for it|\bgo\b|proceed|carry on|crack on|run it|re-? ?run|retry|do it|make it so"
       r"|approved?|agreed?|confirmed?|accepted?|ship it"
       # Picking from a numbered list is a go for those items: "Do 2-3" (2 Oct, PR edits).
