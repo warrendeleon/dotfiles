@@ -8,11 +8,8 @@
 
 input=$(cat)
 
-cat <<EOF
-[Knowledge routing, standing reminder injected by hook]
-Consult proactively, do not wait to be asked. Lookup order for anything substantive: wiki (~/.wiki) -> RAG (mcp__rag__search) -> codebase.
-- Resuming or starting work: first search ~/.wiki/sessions/ and RAG for the prior summary, so you load context instead of guessing.
-- Finishing substantial work: update the wiki page for that subject without asking. Search first and add to the existing page; a new page only when none covers it, linked from its index; never a duplicate page or fact. Session notes in ~/.wiki/sessions/ are auto-generated; never hand-write one.
-- Knowledge goes in the wiki; memory files hold working rules and wiki triggers only.
-- Skills and agents are yours to pick: before starting, load every skill this work matches (the table in CLAUDE.md section 6) and use agents where the work is wide, long, parallel or needs a second reader, each with the model and effort its task needs (same section). Keep the conversation open: long work runs in the background. Never wait to be told.
+cat <<'EOF'
+If Fable leads, coordinate unless Warren explicitly opts out. Delegate implementation and tests to a fresh Sonnet agent at medium effort. Use Opus high for hard diagnosis or review. Give each worker a focused brief and verify its result. Workers do their assigned work directly.
+Choose skills and agents from ~/.claude/docs/skills-and-agents.md. Keep long work in the background.
+For substantive work check wiki, RAG and source, then update the relevant page and log the result. Session summaries are automatic.
 EOF
