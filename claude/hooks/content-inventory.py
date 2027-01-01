@@ -47,6 +47,9 @@ import json
 import re
 import sys
 
+# Article cards use an unindented wrapper and indented child elements.
+DIAGRAM = re.compile(r'^<div class="dt-card">[ \t]*\r?\n.*?^</div>[ \t]*\r?$', re.M | re.S)
+
 HANDS_OFF = ("tags", "publishDate", "slug", "campaign", "series", "heroImage", "heroAlt",
              "locale", "draft", "relatedPosts")
 CONTENT_FIELDS = ("title", "description")

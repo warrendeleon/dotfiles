@@ -5,6 +5,16 @@
   "hooks": {
     "PreToolUse": [
       {
+        "matcher": "^(Write|Edit|MultiEdit|Bash|mcp__.*|Artifact|SendUserFile)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B $HOME/Developer/dotfiles/claude/hooks/outgoing-text.py",
+            "timeout": 165
+          }
+        ]
+      },
+      {
         "matcher": "Bash|SendUserFile|Artifact",
         "hooks": [
           {
@@ -55,6 +65,15 @@
       }
     ],
     "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B $HOME/Developer/dotfiles/claude/hooks/outgoing-text.py",
+            "timeout": 10
+          }
+        ]
+      }
     ],
     "UserPromptSubmit": [
       {

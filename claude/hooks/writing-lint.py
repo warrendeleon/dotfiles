@@ -45,7 +45,7 @@ How terms match: case-insensitive on word boundaries, -ise/-ize and -isation/-iz
 as one word, a space and a hyphen as one separator, one line wrap allowed inside a phrase.
 Frontmatter, fenced code, inline code, URLs, link targets and HTML comments are skipped.
 The leftovers pattern runs on the raw file, as the guide's grep does, because its classes live
-in URLs and code; a hit outside prose says where it sits. The em-dash term of the Punctuation
+in URLs and code; a hit outside prose says where it sits. Hidden character hits show the code point for contextual review. The em-dash term of the Punctuation
 table is counted as a density, not listed hit by hit. The density leaves out reference rows
 ("[[page]] — description", "term — definition": a list item whose part before the dash is a
 link or at most 5 words with no sentence punctuation), their wrapped lines, and table cells
@@ -58,6 +58,9 @@ import re
 import shlex
 import sys
 from collections import OrderedDict
+
+import prose_unicode
+import prose_style
 
 HEADER = ("writing-lint: pointers to read in context, not findings. "
           "A hit marks a place to look; nothing is rewritten or decided.")
@@ -757,6 +760,12 @@ def emdash_stats(doc):
 
 # ---------------------------------------------------------------- run and report
 
+def style_report(doc, path):
+    if str(path).lower().endswith((".html", ".htm", ".xhtml")):
+        return prose_style.measure(prose_style.page_copy(doc.text))
+    return prose_style.measure(prose_style.visible(doc.masked))
+
+
 def lint(files, guides_dir):
     guides = load_guides(guides_dir)
     results = []
@@ -768,11 +777,16 @@ def lint(files, guides_dir):
             raise GuideError("input file cannot be read: %s: %s" % (path, e.strerror or e))
         doc = Doc(raw)
         hits = (find_term_hits(doc, guides["terms"]) + find_leftovers(doc, guides["leftovers"]["regex"])
-                + find_acronyms(doc) + find_long_paragraphs(doc))
+                + find_acronyms(doc) + find_long_paragraphs(doc) + list(prose_unicode.lint_hits(doc)))
+        style = style_report(doc, path)
+        if style["tier"] == "high":
+            hits.append(dict(line=1, start=0, kind="style", table="Whole document", tag="house",
+                             text=", ".join(style["patterns"]), also=[], region="document",
+                             replacement="Review stock phrasing and sentence rhythm in context"))
         hits.sort(key=lambda h: (h["line"], h["start"], h["kind"]))
         for h in hits:
             del h["start"]
-        results.append({"file": path, "hits": hits, "emdash": emdash_stats(doc)})
+        results.append({"file": path, "hits": hits, "emdash": emdash_stats(doc), "style": style})
     by_table = OrderedDict()
     leftovers = 0
     for r in results:
